@@ -1,3 +1,13 @@
+import {
+  getActiveHorizonsTable,
+  HORIZONS_AU_TO_KM,
+  HORIZONS_PLANET_IDS,
+  HORIZONS_SECONDS_PER_DAY,
+  HorizonsStateVector,
+  sampleHorizonsBodyState,
+  simDaysToJd,
+} from './horizonsEphemeris';
+
 export type PlanetTextureType =
   | 'sun'
   | 'red-dwarf'
@@ -349,8 +359,8 @@ export const STAR_SYSTEMS: StarSystemData[] = [
         inclinationDeg: 0.0,
         longitudeAscendingNodeDeg: -11.2,
         argPeriapsisDeg: 114.2,
-        meanAnomalyEpochDeg: 358.6,
-        orbitalPeriodDays: 365.256,
+        meanAnomalyEpochDeg: 357.529,
+        orbitalPeriodDays: 365.25636,
         axialTiltDeg: 23.44,
         rotationPeriodHours: 23.93,
         radiusKm: 6371.0,
@@ -1551,6 +1561,53 @@ export function computeKeplerianState(
     };
   }
 
+  // Use precomputed NASA/JPL Horizons state vectors for Solar System planets when loaded & in range
+  if (
+    HORIZONS_PLANET_IDS.has(body.id) &&
+    Math.abs(starMassSolar - 1.0) < 0.05 &&
+    body.semiMajorAxisAU > 0
+  ) {
+    const hTable = getActiveHorizonsTable();
+    if (hTable) {
+      const hState = sampleHorizonsBodyState(hTable, body.id, simDaysToJd(simDays), _horizonsScratch);
+      if (hState) {
+        // Scene mapping matches Keplerian frame: sceneX = +X_ecl, sceneY = +Z_ecl, sceneZ = +Y_ecl
+        const scale = body.orbitRadiusScene / body.semiMajorAxisAU;
+        const x = hState.x * scale;
+        const y = hState.z * scale;
+        const z = hState.y * scale;
+        if (outVec) {
+          outVec.x = x;
+          outVec.y = y;
+          outVec.z = z;
+        }
+        const distanceAU = Math.max(1e-6, Math.hypot(hState.x, hState.y, hState.z));
+        const velocityKmS =
+          (Math.hypot(hState.vx, hState.vy, hState.vz) * HORIZONS_AU_TO_KM) /
+          HORIZONS_SECONDS_PER_DAY;
+        const lonRad = Math.atan2(hState.y, hState.x);
+        const varpiRad = (body.longitudeAscendingNodeDeg + body.argPeriapsisDeg) * DEG_TO_RAD;
+        const nu = (((lonRad - varpiRad) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        const e = Math.min(body.eccentricity, 0.85);
+        const halfNu = nu * 0.5;
+        const E =
+          (((2 * Math.atan2(Math.sqrt(1 - e) * Math.sin(halfNu), Math.sqrt(1 + e) * Math.cos(halfNu))) %
+            (2 * Math.PI)) +
+            2 * Math.PI) %
+          (2 * Math.PI);
+        return {
+          x,
+          y,
+          z,
+          trueAnomalyRad: nu,
+          eccentricAnomalyRad: E,
+          distanceAU,
+          velocityKmS,
+        };
+      }
+    }
+  }
+
   const n = (2 * Math.PI) / body.orbitalPeriodDays; // mean motion (rad/day)
   const M0 = body.meanAnomalyEpochDeg * DEG_TO_RAD;
   const M = ((M0 + n * simDays) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
@@ -1624,6 +1681,7 @@ export function computeKeplerianState(
   };
 }
 
+const _horizonsScratch: HorizonsStateVector = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
 const _velPosPrev = { x: 0, y: 0, z: 0 };
 const _velPosNext = { x: 0, y: 0, z: 0 };
 
@@ -1682,6 +1740,23 @@ export function computeKeplerianVelocityDir(
     outDir.z = 0;
     return false;
   }
+
+  if (HORIZONS_PLANET_IDS.has(body.id) && body.semiMajorAxisAU > 0) {
+    const hTable = getActiveHorizonsTable();
+    if (hTable) {
+      const hState = sampleHorizonsBodyState(hTable, body.id, simDaysToJd(simDays), _horizonsScratch);
+      if (hState) {
+        const len = Math.hypot(hState.vx, hState.vz, hState.vy);
+        if (len > 1e-10) {
+          outDir.x = hState.vx / len;
+          outDir.y = hState.vz / len;
+          outDir.z = hState.vy / len;
+          return true;
+        }
+      }
+    }
+  }
+
   const eps = Math.max(1e-4, Math.abs(body.orbitalPeriodDays) * 0.0004);
   evalKeplerianScenePos(body, simDays - eps, _velPosPrev);
   evalKeplerianScenePos(body, simDays + eps, _velPosNext);
@@ -1757,6 +1832,19 @@ export function evalPhysicalKeplerianPosAU(
   simDays: number,
   out: { x: number; y: number; z: number }
 ): void {
+  if (HORIZONS_PLANET_IDS.has(body.id) && body.semiMajorAxisAU > 0) {
+    const hTable = getActiveHorizonsTable();
+    if (hTable) {
+      const hState = sampleHorizonsBodyState(hTable, body.id, simDaysToJd(simDays), _horizonsScratch);
+      if (hState) {
+        out.x = hState.x;
+        out.y = hState.z;
+        out.z = hState.y;
+        return;
+      }
+    }
+  }
+
   const n = (2 * Math.PI) / body.orbitalPeriodDays;
   const M0 = body.meanAnomalyEpochDeg * DEG_TO_RAD;
   const M = ((M0 + n * simDays) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);

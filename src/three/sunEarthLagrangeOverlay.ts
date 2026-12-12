@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import {
+  getActiveHorizonsTable,
+  HorizonsStateVector,
+  sampleHorizonsBodyState,
+  simDaysToJd,
+} from '../data/horizonsEphemeris';
+import {
   computeSunEarthLagrangePositions,
   SUN_EARTH_LAGRANGE_POINTS,
   SunEarthLagrangeId,
@@ -29,7 +35,8 @@ export interface BuiltSunEarthLagrangeOverlay {
     elapsedSec: number,
     pulseHighlight?: boolean,
     reducedMotion?: boolean,
-    hoveredId?: SunEarthLagrangeId | null
+    hoveredId?: SunEarthLagrangeId | null,
+    simDays?: number
   ) => boolean;
   dispose?: () => void;
 }
@@ -293,6 +300,9 @@ export function buildSunEarthLagrangeOverlay(): BuiltSunEarthLagrangeOverlay {
 
   const posArray = markers.map((m) => m.position);
 
+  const _hJwstScratch: HorizonsStateVector = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+  const _hEarthScratch: HorizonsStateVector = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+
   const update = (
     earthPos: { x: number; y: number; z: number },
     earthAheadPos: { x: number; y: number; z: number },
@@ -303,7 +313,8 @@ export function buildSunEarthLagrangeOverlay(): BuiltSunEarthLagrangeOverlay {
     elapsedSec: number,
     pulseHighlight = false,
     reducedMotion = false,
-    hoveredId: SunEarthLagrangeId | null = null
+    hoveredId: SunEarthLagrangeId | null = null,
+    simDays?: number
   ): boolean => {
     const ok = computeSunEarthLagrangePositions(
       earthPos,
@@ -320,6 +331,10 @@ export function buildSunEarthLagrangeOverlay(): BuiltSunEarthLagrangeOverlay {
     ensureLagrangeNasaModelsLoaded();
 
     const rScene = Math.hypot(earthPos.x, earthPos.y, earthPos.z);
+    const hTable = typeof simDays === 'number' ? getActiveHorizonsTable() : null;
+    const hJd = typeof simDays === 'number' ? simDaysToJd(simDays) : NaN;
+    const hJwst = hTable ? sampleHorizonsBodyState(hTable, 'jwst', hJd, _hJwstScratch) : null;
+    const hEarth = hTable && hJwst ? sampleHorizonsBodyState(hTable, 'earth', hJd, _hEarthScratch) : null;
 
     // Update subtle marker icon sprites with gentle camera-distance scaling
     for (let i = 0; i < markers.length; i++) {
@@ -343,9 +358,27 @@ export function buildSunEarthLagrangeOverlay(): BuiltSunEarthLagrangeOverlay {
       m.sprite.scale.set(s, s, 1);
 
       if (m.spacecraftPivot) {
-        // Gentle halo/Lissajous vertical float around L1/L2 equilibrium point
-        const bob = reducedMotion ? 0 : Math.sin(elapsedSec * 1.4 + i * 1.7) * 0.14;
-        m.spacecraftPivot.position.set(m.position.x, m.position.y + bob, m.position.z);
+        if (m.meta.id === 'L2' && hJwst && hEarth) {
+          // Real Horizons geocentric L2 halo offset (dx, dz, dy) scaled to the L2 visual clearance
+          const dx = hJwst.x - hEarth.x;
+          const dy = hJwst.y - hEarth.y;
+          const dz = hJwst.z - hEarth.z;
+          const l2DistScene = Math.hypot(
+            m.position.x - earthPos.x,
+            m.position.y - earthPos.y,
+            m.position.z - earthPos.z
+          );
+          const scale = l2DistScene / 0.01; // ~0.010 AU Sun-Earth L2 equilibrium distance
+          m.spacecraftPivot.position.set(
+            earthPos.x + dx * scale,
+            earthPos.y + dz * scale,
+            earthPos.z + dy * scale
+          );
+        } else {
+          // Gentle halo/Lissajous vertical float around L1/L2 equilibrium point
+          const bob = reducedMotion ? 0 : Math.sin(elapsedSec * 1.4 + i * 1.7) * 0.14;
+          m.spacecraftPivot.position.set(m.position.x, m.position.y + bob, m.position.z);
+        }
         m.spacecraftPivot.lookAt(_originVec);
         const craftScale =
           THREE.MathUtils.clamp(dCam * 0.022, 0.42, 1.45) * (isSelected || isHovered ? 1.22 : 1.0);

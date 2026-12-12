@@ -1,0 +1,54 @@
+name: Refresh NASA JPL Horizons Ephemeris
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: 'Optional start date (YYYY-MM-DD, defaults to --shift-year)'
+        required: false
+        default: ''
+      stop_date:
+        description: 'Optional stop date (YYYY-MM-DD, defaults to --shift-year)'
+        required: false
+        default: ''
+  schedule:
+    # Run once a year on December 1 at 06:00 UTC to keep the 3-year window fresh
+    - cron: '0 6 1 12 *'
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-ephemeris:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build NASA/JPL Horizons ephemeris table
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          STOP_DATE: ${{ inputs.stop_date }}
+        run: |
+          if [ -n "$START_DATE" ] && [ -n "$STOP_DATE" ]; then
+            node scripts/build-horizons-tables.mjs --start "$START_DATE" --stop "$STOP_DATE"
+          else
+            node scripts/build-horizons-tables.mjs --shift-year
+          fi
+
+      - name: Commit updated ephemeris files if changed
+        run: |
+          if git diff --quiet -- public/data/ephemeris/ && [ -z "$(git ls-files --others --exclude-standard -- public/data/ephemeris/)" ]; then
+            echo "No changes in public/data/ephemeris/ — nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/ephemeris/
+          git commit -m "chore(ephemeris): refresh NASA/JPL Horizons tables"
+          git push

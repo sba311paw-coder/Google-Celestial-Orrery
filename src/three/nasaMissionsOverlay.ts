@@ -22,6 +22,13 @@ import {
   NasaSpacecraftId,
 } from '../data/nasa3dResources';
 import { disposeClonedModelTree, loadNormalizedGlbModel } from './nasaAssetLoader';
+import {
+  getActiveHorizonsTable,
+  HorizonsStateVector,
+  mapSolarAuToSceneRadius,
+  sampleHorizonsBodyState,
+  simDaysToJd,
+} from '../data/horizonsEphemeris';
 
 export interface NasaFleetHostBodyState {
   position: THREE.Vector3;
@@ -56,11 +63,15 @@ interface FleetCraftNode {
   beaconMat: THREE.SpriteMaterial;
   worldPos: THREE.Vector3;
   phaseOffsetRad: number;
+  baseRotX: number;
+  baseRotZ: number;
 }
 
 const ORBIT_RING_SEGMENTS = 96;
 const _origin = new THREE.Vector3(0, 0, 0);
 const _tmpWorld = new THREE.Vector3();
+const _hCraftScratch: HorizonsStateVector = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
+const _hHostScratch: HorizonsStateVector = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
 
 function createFleetBeaconTexture(hexColor: string): THREE.CanvasTexture {
   const size = 64;
@@ -194,8 +205,10 @@ export function buildNasaMissionsOverlay(): BuiltNasaMissionsOverlay {
     const asset = NASA_SPACECRAFT_ASSETS[id];
     const orbitGroup = new THREE.Group();
     orbitGroup.name = `nasa-mission-${id}`;
-    orbitGroup.rotation.x = THREE.MathUtils.degToRad(asset.inclinationDeg ?? 0);
-    orbitGroup.rotation.z = THREE.MathUtils.degToRad((idx * 37) % 180) * 0.18;
+    const baseRotX = THREE.MathUtils.degToRad(asset.inclinationDeg ?? 0);
+    const baseRotZ = THREE.MathUtils.degToRad((idx * 37) % 180) * 0.18;
+    orbitGroup.rotation.x = baseRotX;
+    orbitGroup.rotation.z = baseRotZ;
 
     const { line: orbitLine, material: orbitMat } = createUnitOrbitLoop(
       asset.colorHex,
@@ -236,6 +249,8 @@ export function buildNasaMissionsOverlay(): BuiltNasaMissionsOverlay {
       beaconMat,
       worldPos: new THREE.Vector3(),
       phaseOffsetRad: idx * 1.17 + 0.45,
+      baseRotX,
+      baseRotZ,
     });
   });
 
@@ -275,6 +290,9 @@ export function buildNasaMissionsOverlay(): BuiltNasaMissionsOverlay {
 
       ensureModelsRequested();
 
+      const hTable = getActiveHorizonsTable();
+      const jd = simDaysToJd(simDays);
+
       nodes.forEach((node) => {
         const { asset } = node;
         const host = hosts[asset.hostId];
@@ -285,32 +303,79 @@ export function buildNasaMissionsOverlay(): BuiltNasaMissionsOverlay {
         node.orbitGroup.visible = true;
 
         let craftPhase01 = 0;
-        if (asset.hostType === 'heliocentric') {
-          // Kepler trails Earth along ~1.01 AU heliocentric ring
-          node.orbitGroup.position.set(0, 0, 0);
-          const orbitR = host.orbitRadiusScene * 1.035;
-          node.orbitLine.scale.setScalar(orbitR);
-          const earthAngle = Math.atan2(host.position.z, host.position.x);
-          const trailLagRad = 0.34 + 0.04 * Math.sin(elapsedSec * 0.25);
-          const ang = earthAngle - trailLagRad;
-          craftPhase01 = ((ang / (Math.PI * 2)) % 1 + 1) % 1;
-          node.craftPivot.position.set(Math.cos(ang) * orbitR, 0, Math.sin(ang) * orbitR);
-        } else {
-          node.orbitGroup.position.copy(host.position);
-          const orbitR = host.visualRadius * (asset.orbitRadiusFactor ?? 1.6);
-          node.orbitLine.scale.setScalar(orbitR);
-          const period = Math.max(0.5, asset.orbitalPeriodDays ?? 10);
-          // Smooth orbital progression combining simulation time and gentle real-time motion
-          const ang =
-            node.phaseOffsetRad +
-            (simDays / period) * Math.PI * 2 +
-            elapsedSec * (0.28 / Math.sqrt(period));
-          craftPhase01 = ((ang / (Math.PI * 2)) % 1 + 1) % 1;
-          // Slight eccentricity for Parker Solar Probe & TESS
-          const ecc =
-            asset.id === 'parker-solar-probe' ? 0.32 : asset.id === 'tess' ? 0.26 : 0.0;
-          const r = orbitR * (1 - ecc * Math.cos(ang));
-          node.craftPivot.position.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+        let usedHorizons = false;
+
+        if (hTable && asset.id === 'parker-solar-probe') {
+          const pState = sampleHorizonsBodyState(hTable, 'parker-solar-probe', jd, _hCraftScratch);
+          if (pState) {
+            const rAU = Math.max(1e-5, Math.hypot(pState.x, pState.y, pState.z));
+            const sceneR = Math.max(host.visualRadius * 1.15, mapSolarAuToSceneRadius(rAU));
+            const ux = pState.x / rAU;
+            const uy = pState.z / rAU;
+            const uz = pState.y / rAU;
+            node.orbitGroup.position.set(0, 0, 0);
+            node.orbitGroup.rotation.set(0, 0, 0);
+            node.orbitLine.scale.setScalar(sceneR);
+            node.craftPivot.position.set(ux * sceneR, uy * sceneR, uz * sceneR);
+            const ang = Math.atan2(uz, ux);
+            craftPhase01 = ((ang / (Math.PI * 2)) % 1 + 1) % 1;
+            usedHorizons = true;
+          }
+        } else if (hTable && asset.id === 'juno') {
+          const jState = sampleHorizonsBodyState(hTable, 'juno', jd, _hCraftScratch);
+          const jupState = sampleHorizonsBodyState(hTable, 'jupiter', jd, _hHostScratch);
+          if (jState && jupState) {
+            const dx = jState.x - jupState.x;
+            const dy = jState.y - jupState.y;
+            const dz = jState.z - jupState.z;
+            const distAU = Math.hypot(dx, dy, dz);
+            if (distAU > 1e-7) {
+              const ux = dx / distAU;
+              const uy = dz / distAU;
+              const uz = dy / distAU;
+              // Scale Jovicentric distance (~0.0005..0.025 AU) cleanly outside Jupiter's visual sphere
+              const normDist = Math.min(1.6, distAU / 0.014);
+              const rScene = host.visualRadius * (1.28 + normDist * 1.1);
+              node.orbitGroup.position.copy(host.position);
+              node.orbitGroup.rotation.set(0, 0, 0);
+              node.orbitLine.scale.setScalar(rScene);
+              node.craftPivot.position.set(ux * rScene, uy * rScene, uz * rScene);
+              const ang = Math.atan2(uz, ux);
+              craftPhase01 = ((ang / (Math.PI * 2)) % 1 + 1) % 1;
+              usedHorizons = true;
+            }
+          }
+        }
+
+        if (!usedHorizons) {
+          node.orbitGroup.rotation.set(node.baseRotX, 0, node.baseRotZ);
+          if (asset.hostType === 'heliocentric') {
+            // Kepler trails Earth along ~1.01 AU heliocentric ring
+            node.orbitGroup.position.set(0, 0, 0);
+            const orbitR = host.orbitRadiusScene * 1.035;
+            node.orbitLine.scale.setScalar(orbitR);
+            const earthAngle = Math.atan2(host.position.z, host.position.x);
+            const trailLagRad = 0.34 + 0.04 * Math.sin(elapsedSec * 0.25);
+            const ang = earthAngle - trailLagRad;
+            craftPhase01 = ((ang / (Math.PI * 2)) % 1 + 1) % 1;
+            node.craftPivot.position.set(Math.cos(ang) * orbitR, 0, Math.sin(ang) * orbitR);
+          } else {
+            node.orbitGroup.position.copy(host.position);
+            const orbitR = host.visualRadius * (asset.orbitRadiusFactor ?? 1.6);
+            node.orbitLine.scale.setScalar(orbitR);
+            const period = Math.max(0.5, asset.orbitalPeriodDays ?? 10);
+            // Smooth orbital progression combining simulation time and gentle real-time motion
+            const ang =
+              node.phaseOffsetRad +
+              (simDays / period) * Math.PI * 2 +
+              elapsedSec * (0.28 / Math.sqrt(period));
+            craftPhase01 = ((ang / (Math.PI * 2)) % 1 + 1) % 1;
+            // Slight eccentricity for Parker Solar Probe & TESS
+            const ecc =
+              asset.id === 'parker-solar-probe' ? 0.32 : asset.id === 'tess' ? 0.26 : 0.0;
+            const r = orbitR * (1 - ecc * Math.cos(ang));
+            node.craftPivot.position.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+          }
         }
 
         // Compute world position for camera-adaptive scaling & HUD labels

@@ -105,6 +105,8 @@ interface TelemetryCardProps {
   onStartInteriorJourney?: () => void;
   shareUrl?: string;
   onOpenShareQr?: () => void;
+  usingHorizonsPositions?: boolean;
+  horizonsRangeLabel?: string;
 }
 
 const TelemetryCardIcon: React.FC<{ color: string; isStar?: boolean }> = ({
@@ -164,6 +166,8 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
   onStartInteriorJourney,
   shareUrl = '',
   onOpenShareQr,
+  usingHorizonsPositions = false,
+  horizonsRangeLabel = '2026-01-01 – 2029-01-01',
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() =>
     loadTelemetryCardCollapsedPreference()
@@ -490,6 +494,19 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
                   ~{system.heliosphere.heliopauseAU} AU
                 </div>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-md border border-slate-800/80 bg-slate-900/55 px-2.5 py-1.5 text-[11px]">
+              <span className={usingHorizonsPositions ? 'text-teal-200 font-medium' : 'text-slate-300'}>
+                {usingHorizonsPositions
+                  ? 'Positions: NASA JPL Horizons'
+                  : 'Positions: orbit model'}
+              </span>
+              {system.id === 'solar' && (
+                <span className="font-mono-tabular text-[10px] text-slate-400 shrink-0">
+                  {horizonsRangeLabel}
+                </span>
+              )}
             </div>
 
             <RealAstronomyPhotoCard
@@ -1097,6 +1114,20 @@ export const TelemetryCard: React.FC<TelemetryCardProps> = ({
       >
         <div className="telemetry-body-collapse-inner">
           <div className="p-4 space-y-3.5 overflow-y-auto orrery-scroll min-h-0 flex-1">
+          {!isStar && (
+            <div className="flex items-center justify-between gap-2 rounded-md border border-slate-800/80 bg-slate-900/55 px-2.5 py-1.5 text-[11px]">
+              <span className={usingHorizonsPositions ? 'text-teal-200 font-medium' : 'text-slate-300'}>
+                {usingHorizonsPositions
+                  ? 'Positions: NASA JPL Horizons'
+                  : 'Positions: orbit model'}
+              </span>
+              {system.id === 'solar' && (
+                <span className="font-mono-tabular text-[10px] text-slate-400 shrink-0">
+                  {horizonsRangeLabel}
+                </span>
+              )}
+            </div>
+          )}
           {/* Live Solar / Lunar Eclipse Telemetry Banner */}
           {!isStar &&
             live?.activeEclipse &&

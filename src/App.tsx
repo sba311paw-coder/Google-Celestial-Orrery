@@ -96,6 +96,12 @@ import { GalaxyExplorerPanel } from './components/GalaxyExplorerPanel';
 import { BeltAsteroidInspectorCard } from './components/BeltAsteroidInspectorCard';
 import { StarDetailsCard } from './components/StarDetailsCard';
 import { SelectedHygStar } from './data/hygStars';
+import {
+  getActiveHorizonsTable,
+  HorizonsEphemerisTable,
+  isSimDaysInHorizonsRange,
+  subscribeHorizonsTable,
+} from './data/horizonsEphemeris';
 import { LiveEclipsePanel } from './components/LiveEclipsePanel';
 import { MoreSystemsDropdown } from './components/MoreSystemsDropdown';
 import { NasaSpacecraftInspectorCard } from './components/NasaSpacecraftInspectorCard';
@@ -825,6 +831,10 @@ export default function App() {
   const isPlayingRef = useRef<boolean>(isPlaying);
   isPlayingRef.current = isPlaying;
   const [displayDays, setDisplayDays] = useState<number>(INITIAL_SOLAR_OFFSET_DAYS);
+  const [horizonsTable, setHorizonsTable] = useState<HorizonsEphemerisTable | null>(() =>
+    getActiveHorizonsTable()
+  );
+  useEffect(() => subscribeHorizonsTable(setHorizonsTable), []);
   const [eventAnchorDays, setEventAnchorDays] = useState<number>(INITIAL_SOLAR_OFFSET_DAYS);
   const [liveTelemetry, setLiveTelemetry] = useState<Record<string, LiveBodyTelemetry>>({});
   const [activeEclipses, setActiveEclipses] = useState<ActiveEclipseTelemetry[]>(() =>
@@ -906,6 +916,11 @@ export default function App() {
 
   const activeDiscoveryMatchIds = discoveryCatalog.matchingIdsBySystem[activeSystem.id];
   const activeDiscoveryEsiMap = discoveryCatalog.esiBySystem[activeSystem.id];
+  const usingHorizonsPositions = useMemo(
+    () => activeSystem.id === 'solar' && isSimDaysInHorizonsRange(horizonsTable, displayDays),
+    [activeSystem.id, horizonsTable, displayDays]
+  );
+  const horizonsRangeLabel = horizonsTable?.rangeLabel ?? '2026-01-01 – 2029-01-01';
 
   const starClusterNodes = useMemo(
     () => computeStarRelativeLayout(activeSystem.id),
@@ -4730,6 +4745,18 @@ export default function App() {
                       className="orrery-date-input bg-slate-900 border border-slate-700/90 rounded px-2 py-1 font-mono-tabular font-medium text-slate-100 text-xs focus:outline-none focus:border-teal-400/70 cursor-pointer"
                     />
                   </label>
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+                    <span className={usingHorizonsPositions ? 'text-teal-300' : 'text-slate-400'}>
+                      {usingHorizonsPositions
+                        ? 'Positions: NASA JPL Horizons'
+                        : 'Positions: orbit model'}
+                    </span>
+                    {activeSystem.id === 'solar' && (
+                      <span className="font-mono-tabular text-[10px] text-slate-500">
+                        {horizonsRangeLabel}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 {/* Section 1: Science & Analysis */}
@@ -5540,6 +5567,8 @@ export default function App() {
           onStartInteriorJourney={handleStartInteriorJourney}
           shareUrl={telemetryShareUrl}
           onOpenShareQr={handleOpenOrbitPathShareQr}
+          usingHorizonsPositions={usingHorizonsPositions}
+          horizonsRangeLabel={horizonsRangeLabel}
         />
       </div>
 
@@ -6045,6 +6074,8 @@ export default function App() {
           onToggleCustomBodies={() => {
             setCustomBodiesOpen((o) => !o);
           }}
+          usingHorizonsPositions={usingHorizonsPositions}
+          horizonsRangeLabel={horizonsRangeLabel}
         />
       </div>
 

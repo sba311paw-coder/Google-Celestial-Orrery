@@ -165,6 +165,8 @@ interface BottomControlDockProps {
   customBodiesOpen?: boolean;
   customBodiesCount?: number;
   onToggleCustomBodies?: () => void;
+  usingHorizonsPositions?: boolean;
+  horizonsRangeLabel?: string;
 }
 
 const CAMERA_VIEW_MODES: Array<{ id: CameraViewMode; label: string }> = [
@@ -217,6 +219,8 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
   customBodiesOpen = false,
   customBodiesCount = 0,
   onToggleCustomBodies,
+  usingHorizonsPositions = false,
+  horizonsRangeLabel = '2026-01-01 – 2029-01-01',
 }) => {
   const [fastTravelOpen, setFastTravelOpen] = useState(false);
   const [fastTravelScope, setFastTravelScope] = useState<'current' | 'all'>('current');
@@ -3037,6 +3041,23 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
             >
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
+
+            <span
+              title={
+                usingHorizonsPositions
+                  ? `Precomputed NASA/JPL Horizons ephemeris table (${horizonsRangeLabel})`
+                  : system.id === 'solar'
+                    ? `Keplerian orbit model (Horizons table covers ${horizonsRangeLabel})`
+                    : 'Keplerian orbit model for exoplanet system'
+              }
+              className={`hidden xl:inline-flex items-center px-2 py-0.5 rounded border text-[10.5px] whitespace-nowrap shrink-0 ${
+                usingHorizonsPositions
+                  ? 'border-teal-500/35 bg-teal-950/35 text-teal-200'
+                  : 'border-slate-800 bg-slate-900/70 text-slate-400'
+              }`}
+            >
+              {usingHorizonsPositions ? 'Positions: NASA JPL Horizons' : 'Positions: orbit model'}
+            </span>
           </div>
 
           {/* Layer Visibility Toggles */}

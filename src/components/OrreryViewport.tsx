@@ -170,6 +170,13 @@ import {
   StarAngularGrid,
 } from '../data/hygStars';
 import { StarsDisplayMode } from '../utils/uiPreferences';
+import {
+  getActiveHorizonsTable,
+  HorizonsStateVector,
+  sampleHorizonsBodyState,
+  scheduleLazyHorizonsLoad,
+  simDaysToJd,
+} from '../data/horizonsEphemeris';
 import { OrreryDisplaySettings } from '../types/displaySettings';
 import {
   CameraViewMode,
@@ -2401,6 +2408,8 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       }
     };
     scheduleHygStarLoad();
+    const cancelHorizonsLoad = scheduleLazyHorizonsLoad();
+    const _horizonsMoonScratch: HorizonsStateVector = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
     const warpField = buildInterstellarWarpField(220);
     scene.add(warpField.root);
     const trajectoryParticles = buildCameraTrajectoryParticles(260, 110);
@@ -5360,11 +5369,41 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         }
         let planetActiveEclipse: ActiveEclipseTelemetry | null = null;
         if (bp.moons.length > 0) {
+          const hTableForMoons =
+            curSys.id === 'solar' && bp.data.id === 'earth' ? getActiveHorizonsTable() : null;
           for (let m = 0; m < bp.moons.length; m++) {
             const bm = bp.moons[m];
-            const moonPeriod = bm.spec.orbitalPeriodDays;
-            const moonAngle = (effectiveSimDays / moonPeriod) * Math.PI * 2;
-            bm.pivot.rotation.y = moonAngle;
+            let usedHorizonsMoon = false;
+            if (hTableForMoons && bm.spec.id === 'moon') {
+              const hMoon = sampleHorizonsBodyState(
+                hTableForMoons,
+                'moon',
+                simDaysToJd(effectiveSimDays),
+                _horizonsMoonScratch
+              );
+              if (hMoon) {
+                const rAU = Math.hypot(hMoon.x, hMoon.y, hMoon.z);
+                if (rAU > 1e-7) {
+                  // Geocentric Ecliptic J2000 -> scene (ux, uy, uz) = (X/r, Z/r, Y/r)
+                  const ux = hMoon.x / rAU;
+                  const uy = hMoon.z / rAU;
+                  const uz = hMoon.y / rAU;
+                  bm.pivot.rotation.order = 'YZX';
+                  bm.pivot.rotation.set(
+                    0,
+                    Math.atan2(-uz, ux),
+                    Math.asin(THREE.MathUtils.clamp(uy, -1, 1))
+                  );
+                  usedHorizonsMoon = true;
+                }
+              }
+            }
+            if (!usedHorizonsMoon) {
+              const moonPeriod = bm.spec.orbitalPeriodDays;
+              const moonAngle = (effectiveSimDays / moonPeriod) * Math.PI * 2;
+              bm.pivot.rotation.order = 'XYZ';
+              bm.pivot.rotation.set(0, moonAngle, THREE.MathUtils.degToRad(bm.spec.inclinationDeg));
+            }
             bm.mesh.rotation.y = computeMoonLocalRotationRad(effectiveSimDays, bm.spec);
             bm.trail.line.visible = trailsVis;
             syncOrbitalTrailAppearance(
@@ -7367,7 +7406,8 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
             elapsed,
             curShowLagrangePath,
             Boolean(prefersReducedMotion),
-            hoveredLagrangePointId
+            hoveredLagrangePointId,
+            earthEffectiveDays
           );
           sunEarthLagrangeOverlay.root.visible = sunEarthLagrangeActive;
         } else {
@@ -11569,6 +11609,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       gravityAssistOverlay?.dispose();
       dopplerShiftOverlay?.dispose();
       customSmallBodiesOverlay?.dispose();
+      cancelHorizonsLoad();
       if (hygIdleTimer !== null) {
         const win = typeof window !== 'undefined' ? (window as Window & {
           cancelIdleCallback?: (id: number) => void;

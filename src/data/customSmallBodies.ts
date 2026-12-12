@@ -11,6 +11,21 @@
  */
 
 import { StarSystemData } from './systems';
+import {
+  getActiveHorizonsTable,
+  HORIZONS_AU_TO_KM,
+  HORIZONS_SECONDS_PER_DAY,
+  sampleHorizonsBodyState,
+  simDaysToJd,
+} from './horizonsEphemeris';
+
+function matchHorizonsSmallBodyId(name: string): 'ceres' | 'vesta' | 'pluto' | null {
+  const norm = name.trim().toLowerCase();
+  if (norm === 'ceres' || norm === '1 ceres' || norm.startsWith('1 ceres ')) return 'ceres';
+  if (norm === 'vesta' || norm === '4 vesta' || norm.startsWith('4 vesta ')) return 'vesta';
+  if (norm === 'pluto' || norm === '134340 pluto' || norm.startsWith('pluto ')) return 'pluto';
+  return null;
+}
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
@@ -492,6 +507,50 @@ export function computeCustomBodyState(
   system: StarSystemData,
   simDays: number
 ): CustomBodyLiveState {
+  if (system.id === 'solar') {
+    const horizonsId = matchHorizonsSmallBodyId(body.name);
+    if (horizonsId) {
+      const hTable = getActiveHorizonsTable();
+      const hState = hTable ? sampleHorizonsBodyState(hTable, horizonsId, simDaysToJd(simDays)) : null;
+      if (hState) {
+        const distanceAU = Math.max(1e-5, Math.hypot(hState.x, hState.y, hState.z));
+        const distanceScene = mapAuToSceneRadius(system, distanceAU);
+        const scale = distanceScene / distanceAU;
+        const physX = hState.x;
+        const physY = hState.z;
+        const physZ = hState.y;
+        const vLen = Math.hypot(hState.vx, hState.vz, hState.vy);
+        const velocityKmS = (vLen * HORIZONS_AU_TO_KM) / HORIZONS_SECONDS_PER_DAY;
+        const lonDeg = Math.atan2(hState.y, hState.x) * RAD_TO_DEG;
+        const varpiDeg = body.longitudeAscendingNodeDeg + body.argPeriapsisDeg;
+        const trueAnomalyDeg = wrapDegrees360(lonDeg - varpiDeg);
+        return {
+          id: body.id,
+          x: physX * scale,
+          y: physY * scale,
+          z: physZ * scale,
+          vxDir: vLen > 1e-10 ? hState.vx / vLen : 0,
+          vyDir: vLen > 1e-10 ? hState.vz / vLen : 0,
+          vzDir: vLen > 1e-10 ? hState.vy / vLen : 1,
+          physX,
+          physY,
+          physZ,
+          distanceAU,
+          distanceScene,
+          velocityKmS,
+          trueAnomalyDeg,
+          meanAnomalyDeg: trueAnomalyDeg,
+          cometActivity: computeCometOutgassingActivity(
+            body.bodyType,
+            distanceAU,
+            system.starLuminositySolar
+          ),
+          regime: 'elliptical',
+        };
+      }
+    }
+  }
+
   const a = Math.max(1e-5, body.semiMajorAxisAU);
   const e = sanitizeEccentricity(body.eccentricity);
   const mStar = Math.max(0.01, system.starMassSolar);

@@ -6,6 +6,13 @@
  * - Reference anchor calibrated to December 6, 2026 UTC.
  */
 
+import {
+  dateToJd,
+  getActiveHorizonsTable,
+  HorizonsStateVector,
+  sampleHorizonsBodyState,
+} from './horizonsEphemeris';
+
 export type VoyagerId = 'voyager-1' | 'voyager-2';
 
 export interface VoyagerMilestone {
@@ -257,27 +264,64 @@ export function computeVoyagerSnapshot(
   const deltaYearsFromAnchor = (epochMs - anchorMs) / (MS_PER_DAY * DAYS_PER_JULIAN_YEAR);
   const auPerYear = (mission.heliocentricSpeedKmS * SECONDS_PER_DAY * DAYS_PER_JULIAN_YEAR) / AU_IN_KM;
 
+  const hTable = getActiveHorizonsTable();
+  const jd = dateToJd(epochDate);
+  const hVoyager: HorizonsStateVector | null =
+    hTable && epochMs >= launchMs ? sampleHorizonsBodyState(hTable, mission.id, jd) : null;
+
   let sunDistanceAU: number;
-  if (epochMs < launchMs) {
-    sunDistanceAU = 1.0;
+  let earthDistanceAU: number;
+  let speedKmS: number;
+  let dir: { x: number; y: number; z: number };
+
+  if (hVoyager) {
+    sunDistanceAU = Math.max(1.0, Math.hypot(hVoyager.x, hVoyager.y, hVoyager.z));
+    speedKmS =
+      (Math.hypot(hVoyager.vx, hVoyager.vy, hVoyager.vz) * AU_IN_KM) / SECONDS_PER_DAY;
+    // Match systems.ts scene coordinates: sceneX = +X_ecl, sceneY = +Z_ecl, sceneZ = +Y_ecl
+    dir = {
+      x: hVoyager.x / sunDistanceAU,
+      y: hVoyager.z / sunDistanceAU,
+      z: hVoyager.y / sunDistanceAU,
+    };
+    const hEarth = sampleHorizonsBodyState(hTable, 'earth', jd);
+    if (hEarth) {
+      earthDistanceAU = Math.hypot(
+        hVoyager.x - hEarth.x,
+        hVoyager.y - hEarth.y,
+        hVoyager.z - hEarth.z
+      );
+    } else {
+      const j2000Ms = Date.UTC(2000, 0, 1, 12, 0, 0);
+      const daysSinceJ2000 = (epochMs - j2000Ms) / MS_PER_DAY;
+      const earthLonRad = ((100.46 + 0.9856474 * daysSinceJ2000) % 360) * DEG_TO_RAD;
+      const ex = Math.cos(earthLonRad);
+      const ey = Math.sin(earthLonRad);
+      earthDistanceAU = Math.hypot(hVoyager.x - ex, hVoyager.y - ey, hVoyager.z);
+    }
   } else {
-    sunDistanceAU = Math.max(1.0, mission.anchorSunDistanceAU + deltaYearsFromAnchor * auPerYear);
+    if (epochMs < launchMs) {
+      sunDistanceAU = 1.0;
+    } else {
+      sunDistanceAU = Math.max(1.0, mission.anchorSunDistanceAU + deltaYearsFromAnchor * auPerYear);
+    }
+    speedKmS = mission.heliocentricSpeedKmS;
+
+    // Approximate Earth J2000 ecliptic longitude at epochDate (1 AU circular ecliptic)
+    // On Dec 6, Earth's heliocentric ecliptic longitude is ~74° (opposite Sun at ~254° in Sagittarius/Ophiuchus)
+    const j2000Ms = Date.UTC(2000, 0, 1, 12, 0, 0);
+    const daysSinceJ2000 = (epochMs - j2000Ms) / MS_PER_DAY;
+    const earthLonRad = ((100.46 + 0.9856474 * daysSinceJ2000) % 360) * DEG_TO_RAD;
+    const ex = Math.cos(earthLonRad);
+    const ez = -Math.sin(earthLonRad);
+
+    dir = eclipticToSceneDirection(mission.eclipticLonDeg, mission.eclipticLatDeg);
+    const vx = dir.x * sunDistanceAU;
+    const vy = dir.y * sunDistanceAU;
+    const vz = dir.z * sunDistanceAU;
+    earthDistanceAU = Math.hypot(vx - ex, vy, vz - ez);
   }
 
-  // Approximate Earth J2000 ecliptic longitude at epochDate (1 AU circular ecliptic)
-  // On Dec 6, Earth's heliocentric ecliptic longitude is ~74° (opposite Sun at ~254° in Sagittarius/Ophiuchus)
-  const j2000Ms = Date.UTC(2000, 0, 1, 12, 0, 0);
-  const daysSinceJ2000 = (epochMs - j2000Ms) / MS_PER_DAY;
-  const earthLonRad = ((100.46 + 0.9856474 * daysSinceJ2000) % 360) * DEG_TO_RAD;
-  const ex = Math.cos(earthLonRad);
-  const ez = -Math.sin(earthLonRad);
-
-  const dir = eclipticToSceneDirection(mission.eclipticLonDeg, mission.eclipticLatDeg);
-  const vx = dir.x * sunDistanceAU;
-  const vy = dir.y * sunDistanceAU;
-  const vz = dir.z * sunDistanceAU;
-
-  const earthDistanceAU = Math.hypot(vx - ex, vy, vz - ez);
   const sunDistanceBillionKm = (sunDistanceAU * AU_IN_KM) / 1e9;
   const earthDistanceBillionKm = (earthDistanceAU * AU_IN_KM) / 1e9;
   const oneWayLightTimeSec = (earthDistanceAU * AU_IN_KM) / SPEED_OF_LIGHT_KM_S;
@@ -313,7 +357,7 @@ export function computeVoyagerSnapshot(
     oneWayLightTimeLabel: formatLightTimeHMS(oneWayLightTimeSec),
     roundTripLightTimeLabel: formatRoundTripHM(oneWayLightTimeSec),
     beyondOneLightDay,
-    speedKmS: mission.heliocentricSpeedKmS,
+    speedKmS,
     regionLabel,
     beyondHeliopauseAU,
     dirX: dir.x,

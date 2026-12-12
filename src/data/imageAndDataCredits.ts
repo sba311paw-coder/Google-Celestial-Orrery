@@ -94,6 +94,16 @@ export const IMAGE_AND_DATA_CREDITS: ImageAndDataCreditEntry[] = [
     url: 'https://codeberg.org/astronexus/hyg',
   },
   {
+    id: 'nasa-jpl-horizons',
+    title: 'NASA/JPL-Caltech Solar System Dynamics, Horizons System',
+    category: 'Scientific Data',
+    credit: 'NASA/JPL-Caltech Solar System Dynamics, Horizons System',
+    license: 'NASA Public Domain (U.S. Government Work)',
+    description:
+      'Precomputed Ecliptic J2000 state-vector tables (2026–2028) for Mercury through Neptune, Pluto, 1 Ceres, 4 Vesta, Earth’s Moon, Voyager 1 & 2, Parker Solar Probe, Juno, and JWST, evaluated locally with cubic Hermite interpolation.',
+    url: 'https://ssd.jpl.nasa.gov/horizons/',
+  },
+  {
     id: 'catalogs-and-ephemerides',
     title: 'Orbital, Stellar, Extragalactic & Black Hole Catalogs',
     category: 'Scientific Data',
