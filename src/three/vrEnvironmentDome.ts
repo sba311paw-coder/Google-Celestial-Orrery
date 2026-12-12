@@ -9,7 +9,7 @@ import {
   buildSpaceImageProxyUrl,
   ESO_MILKY_WAY_PUB_URL,
   ESO_MILKY_WAY_SCREEN_URL,
-  isLowMemoryOrMobileDevice,
+  getMaxPlanetTextureWidth,
 } from './realSkySphere';
 
 export const VR_ENVIRONMENT_DOME_RADIUS = 385;
@@ -160,9 +160,10 @@ export function buildVrEnvironmentDome(maxAnisotropy = 4): BuiltVrEnvironmentDom
     if (loadingIds.has('deep-space') || typeof document === 'undefined') return;
     loadingIds.add('deep-space');
 
-    const preferredUrl = isLowMemoryOrMobileDevice()
-      ? ESO_MILKY_WAY_SCREEN_URL
-      : ESO_MILKY_WAY_PUB_URL;
+    const preferredUrl =
+      getMaxPlanetTextureWidth() <= 2048
+        ? ESO_MILKY_WAY_SCREEN_URL
+        : ESO_MILKY_WAY_PUB_URL;
 
     textureLoader.load(
       buildSpaceImageProxyUrl(preferredUrl),

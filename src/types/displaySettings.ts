@@ -8,7 +8,11 @@ import { SurfaceMaterialSource } from '../data/planetaryAlbedoMaps';
 import { DEFAULT_VR_ENVIRONMENT, VrEnvironmentId } from '../data/vrEnvironments';
 import { ArScalePresetId } from '../three/webXrController';
 import { SurfaceColorMode } from '../three/proceduralTextures';
-import { SkyBackgroundMode } from '../utils/uiPreferences';
+import {
+  HeadsetQualityMode,
+  SkyBackgroundMode,
+  StarsDisplayMode,
+} from '../utils/uiPreferences';
 
 export interface OrreryDisplaySettings {
   showOrbits: boolean;
@@ -80,6 +84,8 @@ export interface OrreryDisplaySettings {
   cameraSpringDamping: number | null;
   showTrajectoryParticles: boolean;
   skyBackgroundMode: SkyBackgroundMode;
+  starsMode: StarsDisplayMode;
+  headsetQuality: HeadsetQualityMode;
 }
 
 export type BooleanDisplaySettingKey = {
@@ -156,4 +162,6 @@ export const DEFAULT_DISPLAY_SETTINGS: OrreryDisplaySettings = {
   cameraSpringDamping: null,
   showTrajectoryParticles: true,
   skyBackgroundMode: 'real-photo',
+  starsMode: 'bright',
+  headsetQuality: 'smooth',
 };

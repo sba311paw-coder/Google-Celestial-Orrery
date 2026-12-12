@@ -94,6 +94,8 @@ import { SolarSystemNotesModal } from './components/SolarSystemNotesModal';
 import { StarClusterPanel } from './components/StarClusterPanel';
 import { GalaxyExplorerPanel } from './components/GalaxyExplorerPanel';
 import { BeltAsteroidInspectorCard } from './components/BeltAsteroidInspectorCard';
+import { StarDetailsCard } from './components/StarDetailsCard';
+import { SelectedHygStar } from './data/hygStars';
 import { LiveEclipsePanel } from './components/LiveEclipsePanel';
 import { MoreSystemsDropdown } from './components/MoreSystemsDropdown';
 import { NasaSpacecraftInspectorCard } from './components/NasaSpacecraftInspectorCard';
@@ -102,9 +104,13 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   getMoreSystemsList,
   loadDockCollapsedPreference,
+  loadHeadsetQualityPreference,
   loadSkyBackgroundPreference,
+  loadStarsModePreference,
   saveDockCollapsedPreference,
+  saveHeadsetQualityPreference,
   saveSkyBackgroundPreference,
+  saveStarsModePreference,
 } from './utils/uiPreferences';
 import { BeltAsteroidProfile } from './data/asteroidBeltCatalog';
 import {
@@ -482,6 +488,8 @@ export default function App() {
     next = {
       ...next,
       skyBackgroundMode: loadSkyBackgroundPreference(),
+      starsMode: loadStarsModePreference(),
+      headsetQuality: loadHeadsetQualityPreference(),
     };
     return next;
   });
@@ -529,6 +537,16 @@ export default function App() {
   useEffect(() => {
     saveSkyBackgroundPreference(displaySettings.skyBackgroundMode);
   }, [displaySettings.skyBackgroundMode]);
+  useEffect(() => {
+    saveStarsModePreference(displaySettings.starsMode);
+    if (displaySettings.starsMode === 'off') {
+      setSelectedHygStar(null);
+    }
+  }, [displaySettings.starsMode]);
+  useEffect(() => {
+    saveHeadsetQualityPreference(displaySettings.headsetQuality);
+  }, [displaySettings.headsetQuality]);
+  const [selectedHygStar, setSelectedHygStar] = useState<SelectedHygStar | null>(null);
   const [liveEclipsePanelOpen, setLiveEclipsePanelOpen] = useState<boolean>(false);
   const [selectedNasaSpacecraftId, setSelectedNasaSpacecraftId] =
     useState<NasaSpacecraftId | null>(null);
@@ -1354,6 +1372,7 @@ export default function App() {
     setSelectedCustomBodyId(null);
     setSelectedNasaSpacecraftId(null);
     setSelectedBeltAsteroid(null);
+    setSelectedHygStar(null);
     setBeltAsteroidCloseUp(false);
     setHighlightedInteriorLayerId(null);
     setFocusSignal((n) => n + 1);
@@ -1641,6 +1660,7 @@ export default function App() {
 
   const handleSelectGalaxy = useCallback((galaxyId: string | null) => {
     setSelectedGalaxyId(galaxyId);
+    setSelectedHygStar(null);
     setGalaxyFocusSignal((n) => n + 1);
   }, []);
 
@@ -3796,8 +3816,63 @@ export default function App() {
   ]);
 
   const handleDismissVrNotice = useCallback(() => {
-    setWebXrStatus((prev) => (prev.errorMessage ? { ...prev, errorMessage: null } : prev));
+    setWebXrStatus((prev) =>
+      prev.errorMessage || prev.noticeMessage
+        ? { ...prev, errorMessage: null, noticeMessage: null }
+        : prev
+    );
   }, []);
+
+  const handleXrMenuAction = useCallback(
+    (
+      action:
+        | 'prev-system'
+        | 'next-system'
+        | 'slower'
+        | 'toggle-play'
+        | 'faster'
+        | 'toggle-labels'
+    ) => {
+      if (action === 'prev-system' || action === 'next-system') {
+        const idx = allStarSystems.findIndex((s) => s.id === activeSystemId);
+        const safeIdx = idx >= 0 ? idx : 0;
+        const delta = action === 'next-system' ? 1 : -1;
+        const nextIdx = (safeIdx + delta + allStarSystems.length) % allStarSystems.length;
+        const target = allStarSystems[nextIdx];
+        if (target) {
+          handleSelectSystem(target.id, { instant: true });
+        }
+        return;
+      }
+      if (action === 'toggle-play') {
+        setIsPlaying((prev) => !prev);
+        return;
+      }
+      if (action === 'slower') {
+        setTimeScaleDaysPerSec((prev) => {
+          const sign = prev < 0 ? -1 : 1;
+          const nextMag = Math.max(0.05, Math.abs(prev) * 0.5);
+          return Number((sign * nextMag).toFixed(3));
+        });
+        return;
+      }
+      if (action === 'faster') {
+        setTimeScaleDaysPerSec((prev) => {
+          const sign = prev < 0 ? -1 : 1;
+          const nextMag = Math.min(365, Math.abs(prev) * 2.0);
+          return Number((sign * nextMag).toFixed(3));
+        });
+        return;
+      }
+      if (action === 'toggle-labels') {
+        setDisplaySettings((prev) => ({
+          ...prev,
+          showLabels: !prev.showLabels,
+        }));
+      }
+    },
+    [activeSystemId, allStarSystems, handleSelectSystem]
+  );
 
   const handleInspectFromModal = useCallback(
     (systemId: string, bodyId?: string) => {
@@ -4289,6 +4364,7 @@ export default function App() {
         onSelectBody={handleSelectBody}
         onSelectMoon={handleSelectMoon}
         onSelectParallaxStar={handleSelectParallaxStar}
+        onSelectHygStar={setSelectedHygStar}
         isPlaying={isPlaying}
         timeScaleDaysPerSec={timeScaleDaysPerSec}
         simDaysRef={simDaysRef}
@@ -4410,6 +4486,7 @@ export default function App() {
         hoveredResonanceChainLinkId={hoveredResonanceChainLinkId}
         onSelectResonanceChainLink={setSelectedResonanceChainLinkId}
         onHoverResonanceChainLink={setHoveredResonanceChainLinkId}
+        onXrMenuAction={handleXrMenuAction}
       />
 
       {/* WebXR AR DOM Overlay HUD (active during immersive-ar passthrough) */}
@@ -6414,6 +6491,14 @@ export default function App() {
         isOpen={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
       />
+
+      {/* Picked Real HYG Background Star Details Card */}
+      {!zenMode && (
+        <StarDetailsCard
+          star={selectedHygStar}
+          onClose={() => setSelectedHygStar(null)}
+        />
+      )}
 
       {/* Calm Offline Notice Banner */}
       <OfflineBanner />

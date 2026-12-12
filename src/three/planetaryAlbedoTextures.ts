@@ -718,8 +718,36 @@ function synthesizeCalibratedAlbedoMaps(
  * antimeridian cross-fade & PBR roughness/bump derivation), and mission-calibrated
  * real-world albedo synthesis for all 16 major Solar System bodies.
  */
+function downscaleTextureToCap(
+  srcTex: THREE.Texture,
+  maxWidth: number,
+  maxAnisotropy: number,
+  isColor: boolean
+): THREE.Texture | null {
+  if (typeof document === 'undefined') return null;
+  const img = srcTex.image as { width?: number; height?: number } | undefined;
+  const w = img?.width ?? 0;
+  const h = img?.height ?? 0;
+  if (w <= maxWidth || w <= 0 || h <= 0) return null;
+  const targetW = Math.max(512, maxWidth);
+  const targetH = Math.max(256, Math.round((h * targetW) / w));
+  const canvas = makeCanvas(targetW, targetH);
+  if (!canvas) return null;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img as CanvasImageSource, 0, 0, targetW, targetH);
+  return configureAlbedoTexture(new THREE.CanvasTexture(canvas), maxAnisotropy, isColor);
+}
+
 export class PlanetaryAlbedoTextureManager {
   private bundles = new Map<string, AlbedoTextureBundle>();
+  private fullResBackups = new Map<
+    string,
+    { map: THREE.Texture; bumpMap: THREE.Texture; roughnessMap: THREE.Texture }
+  >();
+  private activeWidthCap: number | null = null;
   private loadingIds = new Set<string>();
   private disposed = false;
   private maxAnisotropy: number;
@@ -731,6 +759,63 @@ export class PlanetaryAlbedoTextureManager {
 
   public getVersion(): number {
     return this.version;
+  }
+
+  public setMaxTextureWidthCap(capPx: number | null): boolean {
+    const normalized =
+      typeof capPx === 'number' && Number.isFinite(capPx) && capPx >= 512
+        ? Math.round(capPx)
+        : null;
+    if (normalized === this.activeWidthCap) return false;
+    this.activeWidthCap = normalized;
+
+    let changed = false;
+    if (normalized === null) {
+      // Restore full-resolution textures when leaving XR Smooth mode
+      for (const [bodyId, backup] of this.fullResBackups.entries()) {
+        const bundle = this.bundles.get(bodyId);
+        if (!bundle) {
+          backup.map.dispose();
+          backup.bumpMap.dispose();
+          backup.roughnessMap.dispose();
+          continue;
+        }
+        if (bundle.map !== backup.map) bundle.map.dispose();
+        if (bundle.bumpMap !== backup.bumpMap) bundle.bumpMap.dispose();
+        if (bundle.roughnessMap !== backup.roughnessMap) bundle.roughnessMap.dispose();
+        bundle.map = backup.map;
+        bundle.bumpMap = backup.bumpMap;
+        bundle.roughnessMap = backup.roughnessMap;
+        changed = true;
+      }
+      this.fullResBackups.clear();
+    } else {
+      for (const [bodyId, bundle] of this.bundles.entries()) {
+        if (this.fullResBackups.has(bodyId)) continue;
+        const cappedMap = downscaleTextureToCap(bundle.map, normalized, this.maxAnisotropy, true);
+        if (!cappedMap) continue;
+        const cappedBump =
+          downscaleTextureToCap(bundle.bumpMap, normalized, this.maxAnisotropy, false) ??
+          bundle.bumpMap;
+        const cappedRough =
+          downscaleTextureToCap(bundle.roughnessMap, normalized, this.maxAnisotropy, false) ??
+          bundle.roughnessMap;
+        this.fullResBackups.set(bodyId, {
+          map: bundle.map,
+          bumpMap: bundle.bumpMap,
+          roughnessMap: bundle.roughnessMap,
+        });
+        bundle.map = cappedMap;
+        bundle.bumpMap = cappedBump;
+        bundle.roughnessMap = cappedRough;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.version += 1;
+    }
+    return changed;
   }
 
   public getBundle(
@@ -821,6 +906,13 @@ export class PlanetaryAlbedoTextureManager {
   public dispose(): void {
     this.disposed = true;
     this.loadingIds.clear();
+    for (const [bodyId, backup] of this.fullResBackups.entries()) {
+      const active = this.bundles.get(bodyId);
+      if (!active || active.map !== backup.map) backup.map.dispose();
+      if (!active || active.bumpMap !== backup.bumpMap) backup.bumpMap.dispose();
+      if (!active || active.roughnessMap !== backup.roughnessMap) backup.roughnessMap.dispose();
+    }
+    this.fullResBackups.clear();
     for (const bundle of this.bundles.values()) {
       bundle.map.dispose();
       bundle.bumpMap.dispose();

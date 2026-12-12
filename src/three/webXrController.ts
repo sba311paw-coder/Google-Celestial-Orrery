@@ -70,6 +70,29 @@ export function getArScalePreset(id: ArScalePresetId): ArScalePresetSpec {
   return AR_SCALE_PRESETS.find((p) => p.id === id) ?? AR_SCALE_PRESETS[0];
 }
 
+export type HeadsetQualityMode = 'smooth' | 'full';
+
+export const XR_CONTROLLER_SLOT_COUNT = 4;
+export const XR_TAP_MAX_DISTANCE_METERS = 0.03;
+export const XR_TAP_MAX_DURATION_MS = 400;
+export const XR_AR_MIN_DIAMETER_METERS = 0.25;
+export const XR_AR_MAX_DIAMETER_METERS = 8.0;
+
+/**
+ * Heavy optional 3D analytical/particle overlays temporarily hidden while presenting
+ * in Headset Quality = Smooth mode (restored automatically when the XR session ends).
+ */
+export const XR_SMOOTH_MODE_HIDDEN_OVERLAYS = [
+  'Gravity Well spacetime mesh',
+  'Lagrange potential contours',
+  'Hill Sphere stability heatmap',
+  'Zodiac constellations dome',
+  'Celestial sphere RA/Dec grid',
+  'Solar ejecta & CME plasma',
+  'Camera trajectory particles',
+  'Orbital resonance & collision overlays',
+] as const;
+
 export interface WebXrStatusSnapshot {
   support: WebXrSupportState;
   arSupport: WebXrSupportState;
@@ -80,6 +103,7 @@ export interface WebXrStatusSnapshot {
   arHitTestActive: boolean;
   arSurfacePlaced: boolean;
   errorMessage: string | null;
+  noticeMessage?: string | null;
 }
 
 export const DEFAULT_WEBXR_STATUS: WebXrStatusSnapshot = {
@@ -92,6 +116,7 @@ export const DEFAULT_WEBXR_STATUS: WebXrStatusSnapshot = {
   arHitTestActive: false,
   arSurfacePlaced: false,
   errorMessage: null,
+  noticeMessage: null,
 };
 
 export interface WebXrSessionInitOptions {
@@ -245,7 +270,7 @@ export function getArUnavailableReason(
     return 'WebXR Augmented Reality requires a secure HTTPS connection or localhost.';
   }
   if (platform === 'apple-vision-os') {
-    return 'WebXR AR is not yet enabled in Safari settings on this Apple visionOS device. Enable WebXR in Safari Advanced Feature Flags, or use Spatial AR Quick Look (.usdz) from the AR panel.';
+    return 'Safari on Apple Vision Pro does not offer WebXR AR passthrough. Use VR Mode for full immersion, or open the Spatial AR Quick Look (.usdz) button to place the model in your room.';
   }
   if (platform === 'meta-quest') {
     return 'Passthrough AR permission was unavailable. Ensure Meta Quest Passthrough is enabled in Horizon OS Browser settings.';
@@ -253,7 +278,7 @@ export function getArUnavailableReason(
   if (platform === 'google-xr') {
     return 'AR passthrough is unavailable on this browser. Open in Chrome on Google Android XR or an ARCore-supported device to place the orrery in your room.';
   }
-  return 'No WebXR AR device detected. Open on Google Android XR, Meta Quest (Passthrough), or Apple visionOS Safari — or export a Spatial AR (.usdz) model for Apple Quick Look.';
+  return 'No WebXR AR device detected. Open on Google Android XR, Meta Quest (Passthrough), or use Spatial AR Quick Look (.usdz) on Apple Vision Pro.';
 }
 
 /**
@@ -363,6 +388,257 @@ export function isGazeOrTransientInputSource(
 ): boolean {
   const mode = source?.targetRayMode;
   return mode === 'transient-pointer' || mode === 'gaze';
+}
+
+export interface XrInputSourceLike {
+  targetRayMode?: string;
+  handedness?: string;
+  hand?: unknown;
+  targetRaySpace?: unknown;
+}
+
+/**
+ * Returns true if a WebXR input source can initiate pinch/trigger selection
+ * (covers tracked-pointer controllers/hands, Vision Pro transient-pointer pinches,
+ * gaze inputs, and screen-space AR taps across ANY slot index).
+ */
+export function canXrInputSourceSelect(
+  source: XrInputSourceLike | null | undefined
+): boolean {
+  if (!source) return false;
+  const mode = source.targetRayMode;
+  return (
+    mode === 'tracked-pointer' ||
+    mode === 'transient-pointer' ||
+    mode === 'gaze' ||
+    mode === 'screen'
+  );
+}
+
+/**
+ * Returns whether a visible handheld laser pointer ray should be rendered for the
+ * given input source. Hides rays for Vision Pro `transient-pointer` and `gaze`
+ * inputs, and checks any input slot (not just slots 0 and 1).
+ */
+export function shouldShowXrControllerRay(
+  source: XrInputSourceLike | null | undefined
+): boolean {
+  if (!source) return false;
+  return !isGazeOrTransientInputSource(source);
+}
+
+/**
+ * Resolves the slot visibility array across controller slots `0..slotCount-1`
+ * so laser rays reflect all active input sources (e.g. slots 2 and 3 on Vision Pro
+ * when hands occupy slots 0 and 1) while still hiding `transient-pointer` and `gaze`.
+ */
+export function computeXrControllerRayVisibility(
+  inputSources: ArrayLike<XrInputSourceLike | null | undefined> | null | undefined,
+  slotCount = XR_CONTROLLER_SLOT_COUNT
+): boolean[] {
+  const visibility: boolean[] = [];
+  const len = inputSources ? inputSources.length : 0;
+  for (let i = 0; i < slotCount; i++) {
+    const src = i < len ? inputSources![i] : null;
+    visibility.push(shouldShowXrControllerRay(src));
+  }
+  return visibility;
+}
+
+export type XrPinchGestureKind = 'tap' | 'drag';
+
+export interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * Classifies a completed pinch or trigger gesture as a quick `tap` (select)
+ * or a `drag` (move/scale) based on 3D hand travel (< 3 cm) and duration (< 400 ms).
+ */
+export function classifyXrPinchGesture(
+  startPos: Vec3Like,
+  endPos: Vec3Like,
+  durationMs: number,
+  maxObservedMoveMeters = 0
+): XrPinchGestureKind {
+  const safeDuration = Number.isFinite(durationMs) ? Math.max(0, durationMs) : Infinity;
+  const endpointDist = Math.hypot(
+    endPos.x - startPos.x,
+    endPos.y - startPos.y,
+    endPos.z - startPos.z
+  );
+  const effectiveMove = Math.max(
+    endpointDist,
+    Number.isFinite(maxObservedMoveMeters) ? maxObservedMoveMeters : 0
+  );
+  if (effectiveMove < XR_TAP_MAX_DISTANCE_METERS && safeDuration < XR_TAP_MAX_DURATION_MS) {
+    return 'tap';
+  }
+  return 'drag';
+}
+
+/**
+ * Picks the target headset refresh rate for Smooth/steady XR playback:
+ * prefers 90 Hz if offered, otherwise 72 Hz if offered, else `null` (leave unchanged).
+ */
+export function selectXrTargetFrameRate(
+  supportedFrameRates: ArrayLike<number> | null | undefined
+): number | null {
+  if (!supportedFrameRates || supportedFrameRates.length === 0) return null;
+  let has90 = false;
+  let has72 = false;
+  for (let i = 0; i < supportedFrameRates.length; i++) {
+    const rate = supportedFrameRates[i];
+    if (!Number.isFinite(rate)) continue;
+    if (Math.abs(rate - 90) < 0.5) has90 = true;
+    if (Math.abs(rate - 72) < 0.5) has72 = true;
+  }
+  if (has90) return 90;
+  if (has72) return 72;
+  return null;
+}
+
+/**
+ * Computes the new clamped AR tabletop model diameter (in physical meters)
+ * from a two-hand pinch gesture's initial vs current hand separation.
+ */
+export function computeTwoHandPinchScale(
+  initialDiameterMeters: number,
+  initialDistanceMeters: number,
+  currentDistanceMeters: number,
+  minMeters = XR_AR_MIN_DIAMETER_METERS,
+  maxMeters = XR_AR_MAX_DIAMETER_METERS
+): number {
+  const safeMin = Math.max(0.05, Number.isFinite(minMeters) ? minMeters : XR_AR_MIN_DIAMETER_METERS);
+  const safeMax = Math.max(safeMin, Number.isFinite(maxMeters) ? maxMeters : XR_AR_MAX_DIAMETER_METERS);
+  const safeInitDiam = Number.isFinite(initialDiameterMeters)
+    ? THREE.MathUtils.clamp(initialDiameterMeters, safeMin, safeMax)
+    : 0.85;
+  if (
+    !Number.isFinite(initialDistanceMeters) ||
+    !Number.isFinite(currentDistanceMeters) ||
+    initialDistanceMeters < 0.01 ||
+    currentDistanceMeters < 0.01
+  ) {
+    return safeInitDiam;
+  }
+  const ratio = currentDistanceMeters / initialDistanceMeters;
+  return THREE.MathUtils.clamp(safeInitDiam * ratio, safeMin, safeMax);
+}
+
+/**
+ * Computes the multiplicative radial distance factor for two-hand pinch zoom in VR.
+ * Spreading hands apart (`current > prev`) returns `< 1` (moves closer to the focused body);
+ * bringing hands together returns `> 1` (pulls back).
+ */
+export function computeVrPinchZoomFactor(
+  prevDistanceMeters: number,
+  currentDistanceMeters: number
+): number {
+  if (
+    !Number.isFinite(prevDistanceMeters) ||
+    !Number.isFinite(currentDistanceMeters) ||
+    prevDistanceMeters < 0.01 ||
+    currentDistanceMeters < 0.01
+  ) {
+    return 1;
+  }
+  return THREE.MathUtils.clamp(prevDistanceMeters / currentDistanceMeters, 0.85, 1.18);
+}
+
+const _dragDeltaScratch = new THREE.Vector3();
+
+/**
+ * Converts a single-hand pinch drag delta in XR reference space (meters) into a
+ * world-space `xrRig` translation opposite to hand motion so dragging feels like
+ * grabbing and pulling the 3D scene itself.
+ */
+export function computePinchDragRigDelta(
+  prevLocalPos: Vec3Like,
+  currLocalPos: Vec3Like,
+  rigQuaternion: THREE.Quaternion,
+  worldScalePerMeter: number,
+  out: THREE.Vector3 = new THREE.Vector3()
+): THREE.Vector3 {
+  const safeScale = Number.isFinite(worldScalePerMeter) ? worldScalePerMeter : 1;
+  _dragDeltaScratch
+    .set(
+      currLocalPos.x - prevLocalPos.x,
+      currLocalPos.y - prevLocalPos.y,
+      currLocalPos.z - prevLocalPos.z
+    )
+    .multiplyScalar(-safeScale)
+    .applyQuaternion(rigQuaternion);
+  return out.copy(_dragDeltaScratch);
+}
+
+/**
+ * Checks whether `hand-tracking` was granted on the active WebXR session when the
+ * runtime exposes `session.enabledFeatures`. Returns `null` if the browser does not
+ * expose `enabledFeatures` (so we don't emit false warnings).
+ */
+export function wasHandTrackingGranted(
+  session: { enabledFeatures?: Iterable<string> | ArrayLike<string> } | null | undefined
+): boolean | null {
+  const features = session?.enabledFeatures;
+  if (!features) return null;
+  if (typeof (features as Set<string>).has === 'function') {
+    return (features as Set<string>).has('hand-tracking');
+  }
+  if (Symbol.iterator in Object(features)) {
+    for (const f of features as Iterable<string>) {
+      if (f === 'hand-tracking') return true;
+    }
+    return false;
+  }
+  if (typeof (features as ArrayLike<string>).length === 'number') {
+    const arr = features as ArrayLike<string>;
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i] === 'hand-tracking') return true;
+    }
+    return false;
+  }
+  return null;
+}
+
+export function formatXrHandTrackingDeniedNotice(): string {
+  return 'Hand tracking was not allowed, so use pinch to tap and the in-headset Menu button to move.';
+}
+
+export function formatXrSessionErrorMessage(
+  mode: 'vr' | 'ar',
+  err: unknown,
+  platform: XrPlatformId
+): string {
+  const modeLabel = mode === 'ar' ? 'AR passthrough' : 'VR mode';
+  const name = err instanceof Error ? err.name : '';
+  const msg = err instanceof Error ? err.message : '';
+  const lower = `${name} ${msg}`.toLowerCase();
+
+  if (
+    name === 'NotAllowedError' ||
+    name === 'SecurityError' ||
+    lower.includes('permission') ||
+    lower.includes('denied') ||
+    lower.includes('not allowed')
+  ) {
+    if (mode === 'ar') {
+      return 'Camera or passthrough permission was declined. Allow spatial camera access in your headset browser to enter AR, or continue exploring in 2D/VR.';
+    }
+    return 'VR permission was declined. Allow WebXR access in your headset browser and try VR Mode again.';
+  }
+
+  if (lower.includes('notsupported') || lower.includes('unsupported')) {
+    return mode === 'ar'
+      ? getArUnavailableReason('unsupported', platform)
+      : getVrUnavailableReason('unsupported');
+  }
+
+  return msg
+    ? `Could not start ${modeLabel}: ${msg}`
+    : `Could not start ${modeLabel}. Check that your headset is awake and try again.`;
 }
 
 /**

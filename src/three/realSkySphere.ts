@@ -41,13 +41,33 @@ export function isLowMemoryOrMobileDevice(): boolean {
   return smallViewport || coarsePointer;
 }
 
+let xrMaxTextureWidthOverride: number | null = null;
+
+/**
+ * Sets or clears an active WebXR texture width cap (e.g. 2048 px in Smooth headset mode).
+ */
+export function setXrMaxTextureWidthCap(maxWidthPx: number | null): void {
+  xrMaxTextureWidthOverride =
+    typeof maxWidthPx === 'number' && Number.isFinite(maxWidthPx) && maxWidthPx >= 512
+      ? Math.round(maxWidthPx)
+      : null;
+}
+
+export function getXrMaxTextureWidthCap(): number | null {
+  return xrMaxTextureWidthOverride;
+}
+
 /**
  * Maximum equirectangular texture width for planetary maps & sky panoramas:
- * 2048 px on phones/low-memory devices, 4096 px on desktop.
+ * 2048 px on phones/low-memory devices or XR Smooth mode, 4096 px on desktop.
  */
 export function getMaxPlanetTextureWidth(maxWebGlTextureSize = 4096): number {
-  const cap = isLowMemoryOrMobileDevice() ? 2048 : 4096;
-  return Math.min(cap, Math.max(512, maxWebGlTextureSize));
+  const baseCap = isLowMemoryOrMobileDevice() ? 2048 : 4096;
+  const effectiveCap =
+    xrMaxTextureWidthOverride !== null
+      ? Math.min(baseCap, xrMaxTextureWidthOverride)
+      : baseCap;
+  return Math.min(effectiveCap, Math.max(512, maxWebGlTextureSize));
 }
 
 /**
@@ -81,6 +101,7 @@ export interface BuiltRealSkySphere {
     brightness: number,
     isArPassthrough: boolean
   ) => void;
+  setTextureWidthCap: (capPx: number | null) => void;
   getCurrentOpacity: () => number;
   isLoaded: () => boolean;
   dispose: () => void;
@@ -93,9 +114,13 @@ export interface BuiltRealSkySphere {
 function createBoundedSkyTexture(
   img: HTMLImageElement,
   maxAnisotropy: number,
-  maxWebGlTextureSize: number
+  maxWebGlTextureSize: number,
+  explicitMaxWidth?: number
 ): THREE.Texture {
-  const maxWidth = getMaxPlanetTextureWidth(maxWebGlTextureSize);
+  const maxWidth =
+    typeof explicitMaxWidth === 'number'
+      ? Math.min(explicitMaxWidth, getMaxPlanetTextureWidth(maxWebGlTextureSize))
+      : getMaxPlanetTextureWidth(maxWebGlTextureSize);
   const naturalW = img.naturalWidth || img.width || 2048;
   const naturalH = img.naturalHeight || img.height || 1024;
 
@@ -163,6 +188,9 @@ export function buildRealSkySphere(
   root.add(mesh);
 
   let loadedTexture: THREE.Texture | null = null;
+  let cappedTexture: THREE.Texture | null = null;
+  let loadedSourceImage: HTMLImageElement | null = null;
+  let activeWidthCap: number | null = null;
   let loadRequested = false;
   let loadFailed = false;
   let disposed = false;
@@ -170,6 +198,49 @@ export function buildRealSkySphere(
   let idleHandle: number | null = null;
 
   const _interpQuat = new THREE.Quaternion();
+
+  const applyActiveSkyTexture = () => {
+    if (!loadedTexture) return;
+    if (activeWidthCap !== null && loadedSourceImage) {
+      const fullW =
+        (loadedTexture.image as { width?: number } | undefined)?.width ??
+        loadedSourceImage.naturalWidth ??
+        0;
+      if (fullW > activeWidthCap) {
+        if (!cappedTexture) {
+          cappedTexture = createBoundedSkyTexture(
+            loadedSourceImage,
+            maxAnisotropy,
+            maxWebGlTextureSize,
+            activeWidthCap
+          );
+        }
+        if (mat.map !== cappedTexture) {
+          mat.map = cappedTexture;
+          mat.needsUpdate = true;
+        }
+        return;
+      }
+    }
+    if (mat.map !== loadedTexture) {
+      mat.map = loadedTexture;
+      mat.needsUpdate = true;
+    }
+  };
+
+  const setTextureWidthCap = (capPx: number | null) => {
+    const normalized =
+      typeof capPx === 'number' && Number.isFinite(capPx) && capPx >= 512
+        ? Math.round(capPx)
+        : null;
+    if (normalized === activeWidthCap) return;
+    if (cappedTexture) {
+      cappedTexture.dispose();
+      cappedTexture = null;
+    }
+    activeWidthCap = normalized;
+    applyActiveSkyTexture();
+  };
 
   const beginLoad = () => {
     if (loadRequested || loadFailed || disposed || typeof Image === 'undefined') return;
@@ -181,11 +252,15 @@ export function buildRealSkySphere(
       img.decoding = 'async';
       img.onload = () => {
         if (disposed) return;
+        loadedSourceImage = img;
         const tex = createBoundedSkyTexture(img, maxAnisotropy, maxWebGlTextureSize);
         if (loadedTexture) loadedTexture.dispose();
+        if (cappedTexture) {
+          cappedTexture.dispose();
+          cappedTexture = null;
+        }
         loadedTexture = tex;
-        mat.map = tex;
-        mat.needsUpdate = true;
+        applyActiveSkyTexture();
       };
       img.onerror = () => {
         if (disposed) return;
@@ -283,11 +358,17 @@ export function buildRealSkySphere(
       loadedTexture.dispose();
       loadedTexture = null;
     }
+    if (cappedTexture) {
+      cappedTexture.dispose();
+      cappedTexture = null;
+    }
+    loadedSourceImage = null;
   };
 
   return {
     root,
     update,
+    setTextureWidthCap,
     getCurrentOpacity: () => smoothedOpacity,
     isLoaded: () => loadedTexture !== null,
     dispose,

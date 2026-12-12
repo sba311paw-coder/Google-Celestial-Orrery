@@ -84,6 +84,16 @@ export const IMAGE_AND_DATA_CREDITS: ImageAndDataCreditEntry[] = [
     url: 'https://nssdc.gsfc.nasa.gov/planetary/factsheet/',
   },
   {
+    id: 'hyg-star-database',
+    title: 'HYG Database v4.4',
+    category: 'Scientific Data',
+    credit: 'David Nash (astronexus)',
+    license: 'CC BY-SA 4.0',
+    description:
+      'Real J2000 positions, apparent magnitudes, B−V colour indices, distances, spectral types, and star designations for ~119,613 stars, compiled locally into compact offline binary files and shared under CC BY-SA 4.0.',
+    url: 'https://codeberg.org/astronexus/hyg',
+  },
+  {
     id: 'catalogs-and-ephemerides',
     title: 'Orbital, Stellar, Extragalactic & Black Hole Catalogs',
     category: 'Scientific Data',

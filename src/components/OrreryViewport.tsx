@@ -10,25 +10,45 @@ import {
   applyXrThumbstickLocomotion,
   buildArPlacementReticle,
   BuiltArPlacementReticle,
+  BuiltVrControllerRay,
   buildVrControllerPointerRay,
+  canXrInputSourceSelect,
+  classifyXrPinchGesture,
   computeArRigInverseScale,
   computeArTabletopRigPose,
+  computePinchDragRigDelta,
+  computeTwoHandPinchScale,
+  computeVrPinchZoomFactor,
   computeVrRigYawRadians,
+  computeXrControllerRayVisibility,
   DEFAULT_WEBXR_STATUS,
+  formatXrHandTrackingDeniedNotice,
+  formatXrSessionErrorMessage,
   getActiveSpatialOuterRadius,
   getArScalePreset,
   getArUnavailableReason,
   getNavigatorXr,
   getVrUnavailableReason,
   getXrVrMaxFlightRadius,
-  isGazeOrTransientInputSource,
   probeAllWebXrCapabilities,
   probeWebXrSupport,
   requestCrossPlatformArSession,
   requestCrossPlatformVrSession,
+  selectXrTargetFrameRate,
+  wasHandTrackingGranted,
   WebXrStatusSnapshot,
+  XR_AR_MAX_DIAMETER_METERS,
+  XR_AR_MIN_DIAMETER_METERS,
+  XR_CONTROLLER_SLOT_COUNT,
+  XR_TAP_MAX_DISTANCE_METERS,
+  XR_TAP_MAX_DURATION_MS,
   XrSessionMode,
 } from '../three/webXrController';
+import {
+  buildXrSpatialMenu,
+  BuiltXrSpatialMenu,
+  XrMenuActionId,
+} from '../three/xrSpatialMenu';
 import {
   computeVisualBaselineFactor,
   getObserverPlanet,
@@ -131,7 +151,25 @@ import {
 } from '../data/timeScaleEasing';
 import { PlanetaryAlbedoTextureManager } from '../three/planetaryAlbedoTextures';
 import { ProceduralTextureLibrary } from '../three/proceduralTextures';
-import { buildRealSkySphere, BuiltRealSkySphere } from '../three/realSkySphere';
+import {
+  buildRealSkySphere,
+  BuiltRealSkySphere,
+  setXrMaxTextureWidthCap,
+} from '../three/realSkySphere';
+import { buildHygStarSky, BuiltHygStarSky } from '../three/hygStarSky';
+import {
+  buildStarAngularGrid,
+  findNearestStarByDir,
+  HygStarCatalog,
+  HygStarNameEntry,
+  loadHygBrightCatalog,
+  loadHygFullCatalog,
+  loadHygStarNames,
+  resolveHygStarDetails,
+  SelectedHygStar,
+  StarAngularGrid,
+} from '../data/hygStars';
+import { StarsDisplayMode } from '../utils/uiPreferences';
 import { OrreryDisplaySettings } from '../types/displaySettings';
 import {
   CameraViewMode,
@@ -467,6 +505,7 @@ export interface OrreryViewportProps {
   onSelectBody: (bodyId: string | null) => void;
   onSelectMoon?: (bodyId: string, moonId: string) => void;
   onSelectParallaxStar?: (starId: string | null) => void;
+  onSelectHygStar?: (star: SelectedHygStar | null) => void;
   isPlaying: boolean;
   timeScaleDaysPerSec: number;
   simDaysRef: React.MutableRefObject<number>;
@@ -565,6 +604,9 @@ export interface OrreryViewportProps {
   hoveredResonanceChainLinkId?: string | null;
   onSelectResonanceChainLink?: (linkId: string | null) => void;
   onHoverResonanceChainLink?: (linkId: string | null) => void;
+  onXrMenuAction?: (
+    action: Exclude<XrMenuActionId, 'toggle-menu' | 'reset-view' | 'exit'>
+  ) => void;
 }
 
 // Pre-allocated scratch math helpers (Zero GC inside render loop)
@@ -703,6 +745,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
   onSelectBody,
   onSelectMoon,
   onSelectParallaxStar,
+  onSelectHygStar,
   isPlaying,
   timeScaleDaysPerSec,
   simDaysRef,
@@ -795,6 +838,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
   onHoverResonanceChainLink,
   highlightedInteriorLayerId = null,
   interiorJourneyDepthFrac = null,
+  onXrMenuAction,
 }) => {
   const {
     showCircularOrbits,
@@ -1104,6 +1148,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     onSelectBody,
     onSelectMoon,
     onSelectParallaxStar,
+    onSelectHygStar,
     isPlaying,
     timeScaleDaysPerSec,
     displaySettings,
@@ -1166,6 +1211,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     hoveredResonanceChainLinkId,
     highlightedInteriorLayerId,
     interiorJourneyDepthFrac,
+    onXrMenuAction,
   });
   propsRef.current = {
     system,
@@ -1176,6 +1222,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     onSelectBody,
     onSelectMoon,
     onSelectParallaxStar,
+    onSelectHygStar,
     isPlaying,
     timeScaleDaysPerSec,
     displaySettings,
@@ -1238,6 +1285,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     hoveredResonanceChainLinkId,
     highlightedInteriorLayerId,
     interiorJourneyDepthFrac,
+    onXrMenuAction,
   };
 
   // Trigger flags read by the animation loop
@@ -1864,17 +1912,24 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     camera.position.set(...propsRef.current.system.defaultCameraPos);
     xrRig.add(camera);
 
-    // WebXR tracked controllers + laser pointer rays (visible only while presenting in VR)
+    // WebXR tracked controllers + laser pointer rays across slots 0..3
+    // (Apple Vision Pro places tracked hands in slots 0 & 1 and transient-pointer pinches in slots 2 & 3)
     const xrRaycaster = new THREE.Raycaster();
     xrRaycaster.layers.set(1);
-    const xrController0 = renderer.xr.getController(0);
-    const xrController1 = renderer.xr.getController(1);
-    const xrRay0 = buildVrControllerPointerRay(18);
-    const xrRay1 = buildVrControllerPointerRay(18);
-    xrController0.add(xrRay0.root);
-    xrController1.add(xrRay1.root);
-    xrRig.add(xrController0);
-    xrRig.add(xrController1);
+    const xrControllers: THREE.XRTargetRaySpace[] = [];
+    const xrRays: BuiltVrControllerRay[] = [];
+    for (let slot = 0; slot < XR_CONTROLLER_SLOT_COUNT; slot++) {
+      const controller = renderer.xr.getController(slot);
+      const ray = buildVrControllerPointerRay(18);
+      controller.add(ray.root);
+      xrRig.add(controller);
+      xrControllers.push(controller);
+      xrRays.push(ray);
+    }
+
+    // Floating 3D in-headset spatial menu (attached to xrRig so dimensions stay in real-world meters)
+    const xrSpatialMenu: BuiltXrSpatialMenu = buildXrSpatialMenu();
+    xrRig.add(xrSpatialMenu.root);
 
     // Spatial AR hit-test surface reticle (attached to xrRig so local space = real-world meters)
     const arReticle: BuiltArPlacementReticle = buildArPlacementReticle();
@@ -1890,13 +1945,42 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     let arHitTestSource: XRHitTestSource | null = null;
     let arHitTestRequested = false;
     let lastArScalePreset = propsRef.current.displaySettings.arScalePreset;
+    let arCurrentDiameterMeters = getArScalePreset(
+      propsRef.current.displaySettings.arScalePreset
+    ).diameterMeters;
     let lastArSpatialRadius = getActiveSpatialOuterRadius(
       propsRef.current.system.orreryOuterRadius,
       propsRef.current.displaySettings.galaxyView,
       propsRef.current.galaxyScaleMode ?? 'milky-way'
     );
     let xrManualOffset = false;
+    let xrSmoothTextureCapApplied = false;
+    let lastXrSqueezeTimestampMs = -1;
     let webXrStatus: WebXrStatusSnapshot = { ...DEFAULT_WEBXR_STATUS };
+
+    interface ActiveXrPinch {
+      inputSource: XRInputSource;
+      startTimeMs: number;
+      startLocalPos: THREE.Vector3;
+      lastLocalPos: THREE.Vector3;
+      maxMoveMeters: number;
+      startRayOrigin: THREE.Vector3;
+      startRayDir: THREE.Vector3;
+      hasDragged: boolean;
+      hasValidPose: boolean;
+    }
+    const activeXrPinches = new Map<XRInputSource, ActiveXrPinch>();
+    let twoHandInitialDistMeters: number | null = null;
+    let twoHandPrevDistMeters: number | null = null;
+    let twoHandInitialArDiameterMeters = arCurrentDiameterMeters;
+    const _xrPinchLocalPoseMat = new THREE.Matrix4();
+    const _xrPinchWorldMat = new THREE.Matrix4();
+    const _xrPinchCurrLocalPos = new THREE.Vector3();
+    const _xrPinchDragDelta = new THREE.Vector3();
+    const _xrTwoHandPosA = new THREE.Vector3();
+    const _xrTwoHandPosB = new THREE.Vector3();
+    const _xrZoomFocusPos = new THREE.Vector3();
+    const _xrZoomOffset = new THREE.Vector3();
 
     const emitWebXrStatus = (patch: Partial<WebXrStatusSnapshot>) => {
       webXrStatus = { ...webXrStatus, ...patch };
@@ -2133,11 +2217,190 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
     const albedoManager = new PlanetaryAlbedoTextureManager(maxAniso);
     const starfield = buildStarfield(2600);
     scene.add(starfield);
+    const hygStarSky: BuiltHygStarSky = buildHygStarSky();
+    scene.add(hygStarSky.root);
     const realSkySphere: BuiltRealSkySphere = buildRealSkySphere(
       maxAniso,
       renderer.capabilities.maxTextureSize || 4096
     );
     scene.add(realSkySphere.root);
+
+    // Lazily managed real HYG v4.4 star catalogue state (loaded after first frame)
+    let hygBrightCatalog: HygStarCatalog | null = null;
+    let hygBrightGrid: StarAngularGrid | null = null;
+    let hygFullCatalog: HygStarCatalog | null = null;
+    let hygFullGrid: StarAngularGrid | null = null;
+    let hygNamesMap: Record<string, HygStarNameEntry> | null = null;
+    let activeHygModeLoaded: StarsDisplayMode | null = null;
+    let lastDesiredStarsMode: StarsDisplayMode =
+      propsRef.current.displaySettings.starsMode ?? 'bright';
+    let hygBrightLoadStarted = false;
+    let hygNamesLoadStarted = false;
+    let hygFullAbortController: AbortController | null = null;
+    let hygFirstFramePassed = false;
+    let hygIdleTimer: number | null = null;
+    const _starPickRaycaster = new THREE.Raycaster();
+    const _starPickNdc = new THREE.Vector2();
+
+    const ensureHygNamesLoaded = () => {
+      if (hygNamesLoadStarted || isViewportDisposed) return;
+      hygNamesLoadStarted = true;
+      void loadHygStarNames()
+        .then((file) => {
+          if (isViewportDisposed) return;
+          hygNamesMap = file.stars;
+        })
+        .catch(() => {
+          hygNamesLoadStarted = false;
+        });
+    };
+
+    const ensureHygBrightLoaded = () => {
+      if (hygBrightLoadStarted || hygBrightCatalog || isViewportDisposed) return;
+      hygBrightLoadStarted = true;
+      ensureHygNamesLoaded();
+      void loadHygBrightCatalog()
+        .then((cat) => {
+          if (isViewportDisposed) return;
+          hygBrightCatalog = cat;
+          hygBrightGrid = buildStarAngularGrid(cat);
+          if (
+            lastDesiredStarsMode === 'bright' ||
+            (lastDesiredStarsMode === 'all' && !hygFullCatalog)
+          ) {
+            hygStarSky.setCatalog(cat);
+            activeHygModeLoaded = 'bright';
+          }
+        })
+        .catch(() => {
+          // Keep procedural starfield fallback if files are unavailable or offline
+        });
+    };
+
+    const releaseHygFullCatalogMemory = () => {
+      if (hygFullAbortController) {
+        hygFullAbortController.abort();
+        hygFullAbortController = null;
+      }
+      hygFullCatalog = null;
+      hygFullGrid = null;
+    };
+
+    const syncHygStarsMode = (desiredMode: StarsDisplayMode) => {
+      lastDesiredStarsMode = desiredMode;
+      if (!hygFirstFramePassed || isViewportDisposed) return;
+
+      if (desiredMode === 'off') {
+        releaseHygFullCatalogMemory();
+        if (activeHygModeLoaded !== 'off') {
+          hygStarSky.setCatalog(null);
+          activeHygModeLoaded = 'off';
+        }
+        return;
+      }
+
+      if (desiredMode === 'bright') {
+        releaseHygFullCatalogMemory();
+        if (hygBrightCatalog) {
+          if (activeHygModeLoaded !== 'bright') {
+            hygStarSky.setCatalog(hygBrightCatalog);
+            activeHygModeLoaded = 'bright';
+          }
+        } else {
+          ensureHygBrightLoaded();
+        }
+        return;
+      }
+
+      // desiredMode === 'all'
+      ensureHygNamesLoaded();
+      if (hygFullCatalog) {
+        if (activeHygModeLoaded !== 'all') {
+          hygStarSky.setCatalog(hygFullCatalog);
+          activeHygModeLoaded = 'all';
+        }
+        return;
+      }
+      // Show bright real stars immediately while full catalogue downloads
+      if (hygBrightCatalog) {
+        if (activeHygModeLoaded !== 'bright') {
+          hygStarSky.setCatalog(hygBrightCatalog);
+          activeHygModeLoaded = 'bright';
+        }
+      } else {
+        ensureHygBrightLoaded();
+      }
+      if (!hygFullAbortController) {
+        const ctrl = new AbortController();
+        hygFullAbortController = ctrl;
+        void loadHygFullCatalog(ctrl.signal)
+          .then((cat) => {
+            if (isViewportDisposed || ctrl.signal.aborted) return;
+            hygFullAbortController = null;
+            if (lastDesiredStarsMode === 'all') {
+              hygFullCatalog = cat;
+              hygFullGrid = buildStarAngularGrid(cat);
+              hygStarSky.setCatalog(cat);
+              activeHygModeLoaded = 'all';
+            }
+          })
+          .catch(() => {
+            if (hygFullAbortController === ctrl) {
+              hygFullAbortController = null;
+            }
+          });
+      }
+    };
+
+    const pickHygStarFromWorldRay = (
+      rayDir: THREE.Vector3,
+      maxAngleDeg: number
+    ): SelectedHygStar | null => {
+      if (
+        !hygStarSky.root.visible ||
+        lastDesiredStarsMode === 'off' ||
+        smoothedGalaxyOpacity >= 0.35
+      ) {
+        return null;
+      }
+      const catalog =
+        activeHygModeLoaded === 'all' && hygFullCatalog ? hygFullCatalog : hygBrightCatalog;
+      const grid =
+        activeHygModeLoaded === 'all' && hygFullGrid ? hygFullGrid : hygBrightGrid;
+      if (!catalog || !grid) return null;
+      const hit = findNearestStarByDir(
+        grid,
+        catalog,
+        rayDir.x,
+        rayDir.y,
+        rayDir.z,
+        THREE.MathUtils.degToRad(maxAngleDeg)
+      );
+      if (!hit) return null;
+      return resolveHygStarDetails(catalog, hit.index, hygNamesMap);
+    };
+
+    // Defer HYG star file fetch until after the first frame paints
+    let hygIdleUsedRic = false;
+    const scheduleHygStarLoad = () => {
+      const startAfterPaint = () => {
+        hygIdleTimer = null;
+        if (isViewportDisposed) return;
+        hygFirstFramePassed = true;
+        syncHygStarsMode(lastDesiredStarsMode);
+      };
+      const win = typeof window !== 'undefined' ? (window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      }) : null;
+      if (win && typeof win.requestIdleCallback === 'function') {
+        hygIdleUsedRic = true;
+        hygIdleTimer = win.requestIdleCallback(startAfterPaint, { timeout: 600 });
+      } else if (typeof globalThis.setTimeout === 'function') {
+        hygIdleUsedRic = false;
+        hygIdleTimer = globalThis.setTimeout(startAfterPaint, 140) as unknown as number;
+      }
+    };
+    scheduleHygStarLoad();
     const warpField = buildInterstellarWarpField(220);
     scene.add(warpField.root);
     const trajectoryParticles = buildCameraTrajectoryParticles(260, 110);
@@ -3437,6 +3700,19 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         });
         propsRef.current.onSelectBeltAsteroid(profile);
         pendingBeltAsteroidFocusRef.current = { instanceId: beltHitId, closeUp: false };
+        return;
+      }
+
+      // Lowest-priority pick: real HYG background star (planets, moons, asteroids, spacecraft & galaxies always win)
+      if (propsRef.current.onSelectHygStar && upRect.width > 0 && upRect.height > 0) {
+        _starPickNdc.set(
+          ((e.clientX - upRect.left) / upRect.width) * 2 - 1,
+          -((e.clientY - upRect.top) / upRect.height) * 2 + 1
+        );
+        _starPickRaycaster.setFromCamera(_starPickNdc, camera);
+        const tolDeg = e.pointerType === 'touch' ? 2.2 : 1.35;
+        const pickedStar = pickHygStarFromWorldRay(_starPickRaycaster.ray.direction, tolDeg);
+        propsRef.current.onSelectHygStar(pickedStar);
       }
     };
 
@@ -4277,18 +4553,18 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         showHabitableZone: hzVis,
         showOrreryDial: dialVis,
         showEclipticGrid: eclipticGridVis,
-        showGravityWell: gravityWellVis,
+        showGravityWell: rawGravityWellVis,
         showLagrangePoints: curShowLagrange,
         showSunEarthLagrange: curShowSunEarthLagrange,
-        showLagrangeContours: lagrangeContoursVis,
+        showLagrangeContours: rawLagrangeContoursVis,
         showLagrangePath: curShowLagrangePath,
         showHaloOrbits: curShowHaloOrbits,
         showL4L5Labels: curShowL4L5Labels,
         showHillSphere: curShowHillSphere,
-        showStabilityHeatmap: curShowStabilityHeatmap,
+        showStabilityHeatmap: rawShowStabilityHeatmap,
         showHeliopause: curShowHeliopause,
         showVoyagerTrajectories: curShowVoyager,
-        showSolarEjecta: curShowSolarEjecta,
+        showSolarEjecta: rawShowSolarEjecta,
         showGravityAssist: curShowGravityAssist,
         showDopplerShift: curShowDopplerShift,
         parallaxView: curParallaxView,
@@ -4304,12 +4580,12 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         showAllVelocityVectors: curShowAllVelocityVectors,
         showTidalForces: curShowTidalForces,
         showRings: ringsVis,
-        showConstellations: constellationsVis,
-        showCelestialSphere: celestialSphereVis,
-        showResonances: resonancesVis,
-        showResonanceMap: resonanceMapVis,
-        showResonanceChains: resonanceChainsVis,
-        showCollisionProximity: collisionProximityVis,
+        showConstellations: rawConstellationsVis,
+        showCelestialSphere: rawCelestialSphereVis,
+        showResonances: rawResonancesVis,
+        showResonanceMap: rawResonanceMapVis,
+        showResonanceChains: rawResonanceChainsVis,
+        showCollisionProximity: rawCollisionProximityVis,
         showSpectralClasses: spectralClassesVis,
         showRotation: rotationVis,
         starClusterView: curStarClusterView,
@@ -4325,8 +4601,32 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         cameraEasingCurve: curCameraEasingCurve,
         cameraSpringStiffness: curCameraSpringStiffness,
         cameraSpringDamping: curCameraSpringDamping,
-        showTrajectoryParticles: curShowTrajectoryParticles,
+        showTrajectoryParticles: rawShowTrajectoryParticles,
       } = curDisplay;
+
+      // Headset Quality: Smooth mode (default) temporarily hides the heaviest optional
+      // analytical/particle overlays and caps planet & sky textures to 2048 px while presenting in XR.
+      // Leaving XR or choosing Full restores every overlay & texture resolution automatically.
+      const isXrSmoothMode =
+        isXrPresenting && (curDisplay.headsetQuality ?? 'smooth') === 'smooth';
+      if (isXrSmoothMode !== xrSmoothTextureCapApplied) {
+        xrSmoothTextureCapApplied = isXrSmoothMode;
+        const capPx = isXrSmoothMode ? 2048 : null;
+        setXrMaxTextureWidthCap(capPx);
+        realSkySphere.setTextureWidthCap(capPx);
+        albedoManager.setMaxTextureWidthCap(capPx);
+      }
+      const gravityWellVis = isXrSmoothMode ? false : rawGravityWellVis;
+      const lagrangeContoursVis = isXrSmoothMode ? false : rawLagrangeContoursVis;
+      const curShowStabilityHeatmap = isXrSmoothMode ? false : rawShowStabilityHeatmap;
+      const curShowSolarEjecta = isXrSmoothMode ? false : rawShowSolarEjecta;
+      const constellationsVis = isXrSmoothMode ? false : rawConstellationsVis;
+      const celestialSphereVis = isXrSmoothMode ? false : rawCelestialSphereVis;
+      const resonancesVis = isXrSmoothMode ? false : rawResonancesVis;
+      const resonanceMapVis = isXrSmoothMode ? false : rawResonanceMapVis;
+      const resonanceChainsVis = isXrSmoothMode ? false : rawResonanceChainsVis;
+      const collisionProximityVis = isXrSmoothMode ? false : rawCollisionProximityVis;
+      const curShowTrajectoryParticles = isXrSmoothMode ? false : rawShowTrajectoryParticles;
       const curHighlightedInteriorLayerId =
         propsRef.current.highlightedInteriorLayerId ?? null;
       const curInteriorJourneyDepthFrac =
@@ -5351,13 +5651,190 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         );
         const xrMaxFlightRadius = getXrVrMaxFlightRadius(curGalaxyView, curGalaxyScaleMode);
 
-        // Suppress floating controller laser rays on Apple visionOS eye-gaze / transient-pointer sessions
+        // Update laser pointer ray visibility across EVERY active input source (slots 0..3)
+        // while still hiding rays for Apple visionOS `transient-pointer` and `gaze` inputs.
         if (activeXrSession) {
-          const inputSrcs = activeXrSession.inputSources;
-          const src0 = inputSrcs && inputSrcs.length > 0 ? inputSrcs[0] : null;
-          const src1 = inputSrcs && inputSrcs.length > 1 ? inputSrcs[1] : null;
-          xrRay0.root.visible = Boolean(src0) && !isGazeOrTransientInputSource(src0);
-          xrRay1.root.visible = Boolean(src1) && !isGazeOrTransientInputSource(src1);
+          const rayVis = computeXrControllerRayVisibility(
+            activeXrSession.inputSources,
+            XR_CONTROLLER_SLOT_COUNT
+          );
+          for (let i = 0; i < xrRays.length; i++) {
+            xrRays[i].root.visible = Boolean(rayVis[i]);
+          }
+        }
+
+        // Update floating 3D in-headset spatial menu (visible in both VR and AR)
+        xrSpatialMenu.root.visible = true;
+        xrSpatialMenu.syncState({
+          isPlaying: playing,
+          showLabels: curDisplay.showLabels,
+          systemName: curGalaxyView
+            ? curGalaxyScaleMode === 'milky-way'
+              ? 'Milky Way'
+              : curGalaxyScaleMode === 'cosmic-web'
+                ? 'Cosmic Web'
+                : 'Local Group'
+            : curSys.shortLabel,
+          speedLabel: formatSimTimeScaleRate(propsRef.current.timeScaleDaysPerSec),
+        });
+        xrSpatialMenu.updateFollowPose(xrCam, xrRig, dt);
+
+        // Hand-based single-pinch drag & two-hand pinch scaling (Vision Pro, Android XR, Quest hands)
+        if (activeXrPinches.size > 0 && currentXrFrame) {
+          const refSpace = renderer.xr.getReferenceSpace();
+          if (refSpace) {
+            const pinchList: ActiveXrPinch[] = [];
+            for (const pinch of activeXrPinches.values()) {
+              const pose = currentXrFrame.getPose(pinch.inputSource.targetRaySpace, refSpace);
+              if (pose) {
+                const pos = pose.transform.position;
+                _xrPinchCurrLocalPos.set(pos.x, pos.y, pos.z);
+                if (!pinch.hasValidPose) {
+                  pinch.startLocalPos.copy(_xrPinchCurrLocalPos);
+                  pinch.lastLocalPos.copy(_xrPinchCurrLocalPos);
+                  pinch.hasValidPose = true;
+                } else {
+                  const travel = _xrPinchCurrLocalPos.distanceTo(pinch.startLocalPos);
+                  if (travel > pinch.maxMoveMeters) {
+                    pinch.maxMoveMeters = travel;
+                  }
+                }
+                pinchList.push(pinch);
+              }
+            }
+
+            if (pinchList.length >= 2) {
+              const pA = pinchList[0];
+              const pB = pinchList[1];
+              const poseA = currentXrFrame.getPose(pA.inputSource.targetRaySpace, refSpace);
+              const poseB = currentXrFrame.getPose(pB.inputSource.targetRaySpace, refSpace);
+              if (poseA && poseB) {
+                _xrTwoHandPosA.set(
+                  poseA.transform.position.x,
+                  poseA.transform.position.y,
+                  poseA.transform.position.z
+                );
+                _xrTwoHandPosB.set(
+                  poseB.transform.position.x,
+                  poseB.transform.position.y,
+                  poseB.transform.position.z
+                );
+                pA.hasDragged = true;
+                pB.hasDragged = true;
+                const currDist = _xrTwoHandPosA.distanceTo(_xrTwoHandPosB);
+                if (twoHandInitialDistMeters === null) {
+                  twoHandInitialDistMeters = Math.max(0.01, currDist);
+                  twoHandPrevDistMeters = Math.max(0.01, currDist);
+                  twoHandInitialArDiameterMeters = arCurrentDiameterMeters;
+                } else if (currDist >= 0.01) {
+                  if (activeXrMode === 'ar') {
+                    const nextDiameter = computeTwoHandPinchScale(
+                      twoHandInitialArDiameterMeters,
+                      twoHandInitialDistMeters,
+                      currDist,
+                      XR_AR_MIN_DIAMETER_METERS,
+                      XR_AR_MAX_DIAMETER_METERS
+                    );
+                    arCurrentDiameterMeters = nextDiameter;
+                    const nextInvScale = computeArRigInverseScale(
+                      activeSpatialRadius,
+                      nextDiameter
+                    );
+                    const prevInvScale = Math.max(1e-3, xrRig.scale.x);
+                    const ratio = nextInvScale / prevInvScale;
+                    xrRig.scale.setScalar(nextInvScale);
+                    xrRig.position.multiplyScalar(ratio);
+                  } else {
+                    const zoomFactor = computeVrPinchZoomFactor(
+                      twoHandPrevDistMeters ?? currDist,
+                      currDist
+                    );
+                    if (focusedPlanet && !curGalaxyView) {
+                      _xrZoomFocusPos.copy(focusedPlanet.root.position);
+                    } else {
+                      _xrZoomFocusPos.set(0, 0, 0);
+                    }
+                    _xrZoomOffset.copy(xrRig.position).sub(_xrZoomFocusPos);
+                    const curRadial = _xrZoomOffset.length();
+                    const minZoomDist =
+                      focusedPlanet && !curGalaxyView
+                        ? Math.max(2.4, focusedPlanet.data.visualRadius * 2.5)
+                        : 5.0;
+                    if (curRadial > 1e-3) {
+                      const nextRadial = THREE.MathUtils.clamp(
+                        curRadial * zoomFactor,
+                        minZoomDist,
+                        xrMaxFlightRadius
+                      );
+                      _xrZoomOffset.multiplyScalar(nextRadial / curRadial);
+                      xrRig.position.copy(_xrZoomFocusPos).add(_xrZoomOffset);
+                      xrManualOffset = true;
+                    }
+                  }
+                  twoHandPrevDistMeters = currDist;
+                }
+                pA.lastLocalPos.copy(_xrTwoHandPosA);
+                pB.lastLocalPos.copy(_xrTwoHandPosB);
+              }
+            } else if (pinchList.length === 1) {
+              twoHandInitialDistMeters = null;
+              twoHandPrevDistMeters = null;
+              const pinch = pinchList[0];
+              const pose = currentXrFrame.getPose(pinch.inputSource.targetRaySpace, refSpace);
+              if (pose) {
+                _xrPinchCurrLocalPos.set(
+                  pose.transform.position.x,
+                  pose.transform.position.y,
+                  pose.transform.position.z
+                );
+                const elapsedMs = performance.now() - pinch.startTimeMs;
+                if (
+                  pinch.hasDragged ||
+                  pinch.maxMoveMeters >= XR_TAP_MAX_DISTANCE_METERS ||
+                  elapsedMs >= XR_TAP_MAX_DURATION_MS
+                ) {
+                  pinch.hasDragged = true;
+                  if (activeXrMode === 'ar') {
+                    const invScale = Math.max(1e-3, xrRig.scale.x);
+                    computePinchDragRigDelta(
+                      pinch.lastLocalPos,
+                      _xrPinchCurrLocalPos,
+                      xrRig.quaternion,
+                      invScale,
+                      _xrPinchDragDelta
+                    );
+                    xrRig.position.add(_xrPinchDragDelta);
+                  } else {
+                    // Scale VR hand grab smoothly with distance from focused body / origin
+                    if (focusedPlanet && !curGalaxyView) {
+                      _xrZoomFocusPos.copy(focusedPlanet.root.position);
+                    } else {
+                      _xrZoomFocusPos.set(0, 0, 0);
+                    }
+                    const viewDist = xrRig.position.distanceTo(_xrZoomFocusPos);
+                    const vrGrabScale = THREE.MathUtils.clamp(viewDist * 0.75, 4.0, 220.0);
+                    computePinchDragRigDelta(
+                      pinch.lastLocalPos,
+                      _xrPinchCurrLocalPos,
+                      xrRig.quaternion,
+                      vrGrabScale,
+                      _xrPinchDragDelta
+                    );
+                    xrRig.position.add(_xrPinchDragDelta);
+                    const rigDist = xrRig.position.length();
+                    if (rigDist > xrMaxFlightRadius) {
+                      xrRig.position.multiplyScalar(xrMaxFlightRadius / rigDist);
+                    }
+                    xrManualOffset = true;
+                  }
+                }
+                pinch.lastLocalPos.copy(_xrPinchCurrLocalPos);
+              }
+            }
+          }
+        } else {
+          twoHandInitialDistMeters = null;
+          twoHandPrevDistMeters = null;
         }
 
         if (activeXrMode === 'ar') {
@@ -5366,12 +5843,15 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
             curDisplay.arScalePreset !== lastArScalePreset ||
             Math.abs(activeSpatialRadius - lastArSpatialRadius) > 0.5
           ) {
+            const presetChanged = curDisplay.arScalePreset !== lastArScalePreset;
             lastArScalePreset = curDisplay.arScalePreset;
             lastArSpatialRadius = activeSpatialRadius;
-            const targetDiam = getArScalePreset(curDisplay.arScalePreset).diameterMeters;
+            if (presetChanged) {
+              arCurrentDiameterMeters = getArScalePreset(curDisplay.arScalePreset).diameterMeters;
+            }
             const nextInvScale = computeArRigInverseScale(
               activeSpatialRadius,
-              targetDiam
+              arCurrentDiameterMeters
             );
             const prevInvScale = Math.max(1e-3, xrRig.scale.x);
             const ratio = nextInvScale / prevInvScale;
@@ -5458,6 +5938,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           }
         }
       } else {
+        xrSpatialMenu.root.visible = false;
         let focusedParallaxStarPos: THREE.Vector3 | null = null;
         let focusedParallaxViewDist = 34;
         if (curParallaxView && curParallaxStarFocus) {
@@ -7562,6 +8043,37 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         realSkySphere.getCurrentOpacity(),
         useVrOpenSpaceRealSky ? vrEnvOpacity : 0
       );
+      const rawStarsMode: StarsDisplayMode =
+        propsRef.current.displaySettings.starsMode ?? 'bright';
+      const effectiveStarsMode: StarsDisplayMode =
+        isXrSmoothMode && rawStarsMode === 'all' ? 'bright' : rawStarsMode;
+      syncHygStarsMode(effectiveStarsMode);
+
+      const hygLoaded = hygStarSky.isLoaded();
+      const hygGalaxyFade = Math.max(0, 1 - smoothedGalaxyOpacity * 1.4);
+      const hygVisibleNow =
+        !isArPassthrough &&
+        effectiveStarsMode !== 'off' &&
+        hygLoaded &&
+        hygGalaxyFade > 0.02;
+      const hygBrightness =
+        glowParams.starfieldBrightness *
+        (1 - realSkyCoverage * 0.28) *
+        hygGalaxyFade;
+      hygStarSky.update(
+        _xrCamWorldPos,
+        hygBrightness,
+        renderer.getPixelRatio(),
+        hygVisibleNow,
+        isXrPresenting
+      );
+
+      // Keep procedural buildStarfield as instant fallback while HYG loads or if offline,
+      // and hide it once HYG real stars are active (or when Stars is set to Off).
+      starfield.visible =
+        !isArPassthrough &&
+        effectiveStarsMode !== 'off' &&
+        (!hygLoaded || smoothedGalaxyOpacity > 0.5);
       starfieldMat.color.setScalar(
         glowParams.starfieldBrightness * (1 - realSkyCoverage * 0.72)
       );
@@ -10216,19 +10728,90 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       }
     }
 
-    // WebXR Controller & Gaze-Pinch Interaction
-    // VR: trigger = focus & fly to body, grip = system overview
-    // AR: trigger/pinch on body = inspect telemetry, trigger/pinch on hit-test surface = anchor orrery, grip = re-center tabletop
-    const onXrControllerSelect = (controller: THREE.Group) => {
+    // Unified WebXR Controller, Hand-Pinch & Gaze-Pinch Interaction (Vision Pro, Android XR, Meta Quest)
+    // Listens directly on XRSession `selectstart`/`selectend` so ANY input source works (including
+    // Apple Vision Pro transient-pointer pinches landing in slots 2/3 when hands occupy slots 0/1).
+    // Quick tap (< 3 cm, < 400 ms) selects (in-headset 3D menu first, then galaxy/body/AR surface).
+    // Dragging moves the view (1 hand) or scales/zooms (2 hands). Grip/squeeze resets overview.
+    const onXrControllerSqueeze = () => {
       if (!renderer.xr.isPresenting) return;
-      controller.updateMatrixWorld(true);
-      _xrMat4.identity().extractRotation(controller.matrixWorld);
-      _xrRayOrigin.setFromMatrixPosition(controller.matrixWorld);
-      _xrRayDir.set(0, 0, -1).applyMatrix4(_xrMat4).normalize();
-      xrRaycaster.ray.origin.copy(_xrRayOrigin);
-      xrRaycaster.ray.direction.copy(_xrRayDir);
+      const nowMs = performance.now();
+      if (nowMs - lastXrSqueezeTimestampMs < 180) return;
+      lastXrSqueezeTimestampMs = nowMs;
 
-      // In Galaxy / Local Group view, support direct XR gaze-pinch & controller picking of galaxies, landmarks, and black holes
+      propsRef.current.onSelectBody(null);
+      const isGalView = propsRef.current.displaySettings.galaxyView;
+      const galScale = propsRef.current.galaxyScaleMode ?? 'milky-way';
+      if (activeXrMode === 'ar') {
+        const activeRadius = getActiveSpatialOuterRadius(
+          propsRef.current.system.orreryOuterRadius,
+          isGalView,
+          galScale
+        );
+        arCurrentDiameterMeters = getArScalePreset(
+          propsRef.current.displaySettings.arScalePreset
+        ).diameterMeters;
+        const arPose = computeArTabletopRigPose(
+          activeRadius,
+          propsRef.current.displaySettings.arScalePreset,
+          activeXrRefSpaceType
+        );
+        lastArSpatialRadius = activeRadius;
+        xrRig.scale.setScalar(arPose.invScale);
+        xrRig.position.set(arPose.rigPos[0], arPose.rigPos[1], arPose.rigPos[2]);
+        xrRig.rotation.set(0, 0, 0);
+        emitWebXrStatus({ arSurfacePlaced: false });
+        xrManualOffset = false;
+        return;
+      }
+      if (isGalView) {
+        if (galScale === 'milky-way') {
+          xrRig.position.set(0, 148, 198);
+        } else if (galScale === 'cosmic-web') {
+          xrRig.position.set(92, 445, 610);
+        } else {
+          xrRig.position.set(62, 415, 575);
+        }
+      } else {
+        const defPos = propsRef.current.system.defaultCameraPos;
+        xrRig.position.set(defPos[0], defPos[1], defPos[2]);
+      }
+      xrRig.rotation.set(0, computeVrRigYawRadians(xrRig.position, { x: 0, z: 0 }), 0);
+      xrManualOffset = false;
+    };
+
+    const performXrTapSelection = (rayOrigin: THREE.Vector3, rayDir: THREE.Vector3) => {
+      if (!renderer.xr.isPresenting) return;
+      xrRaycaster.ray.origin.copy(rayOrigin);
+      xrRaycaster.ray.direction.copy(rayDir).normalize();
+
+      // 1. Check in-headset 3D floating menu FIRST so tapping menu buttons never picks planets behind them
+      const menuMeshes = xrSpatialMenu.getInteractiveMeshes();
+      if (menuMeshes.length > 0) {
+        xrSpatialMenu.root.updateMatrixWorld(true);
+        xrRaycaster.layers.enableAll();
+        const menuHits = xrRaycaster.intersectObjects(menuMeshes, false);
+        xrRaycaster.layers.set(1);
+        if (menuHits.length > 0) {
+          const action = xrSpatialMenu.resolveActionFromHit(menuHits[0].object);
+          if (action) {
+            xrSpatialMenu.flashAction(action);
+            if (action === 'toggle-menu') {
+              xrSpatialMenu.toggleOpen();
+            } else if (action === 'reset-view') {
+              onXrControllerSqueeze();
+            } else if (action === 'exit') {
+              void activeXrSession?.end().catch(() => {});
+            } else {
+              propsRef.current.onXrMenuAction?.(action);
+            }
+          }
+          // Always intercept hits on the floating 3D menu or its backdrop
+          return;
+        }
+      }
+
+      // 2. In Galaxy / Local Group view, support direct XR gaze-pinch & controller picking of galaxies, landmarks, and black holes
       if (propsRef.current.displaySettings.galaxyView && galacticLayer) {
         const curScale = propsRef.current.galaxyScaleMode ?? 'milky-way';
         const showBh = propsRef.current.galaxyLayerOptions?.showBlackHoles ?? true;
@@ -10253,6 +10836,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         }
       }
 
+      // 3. Pick planets & host stars (VR fly-to, AR inspect)
       const hits = xrRaycaster.intersectObjects(rayTargets, false);
       if (hits.length > 0) {
         const bodyId = hits[0].object.userData?.bodyId as string | undefined;
@@ -10287,7 +10871,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         return;
       }
 
-      // In AR passthrough, selecting while surface reticle is visible anchors the star system or galaxy map onto the detected plane
+      // 4. In AR passthrough, selecting while surface reticle is visible anchors the star system or galaxy map onto the detected plane
       if (activeXrMode === 'ar' && arReticle.root.visible) {
         _arHitPos.setFromMatrixPosition(arReticle.root.matrix);
         const invScale = Math.max(1e-3, xrRig.scale.x);
@@ -10299,61 +10883,141 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           .negate();
         xrRig.position.copy(_arAnchorVec);
         emitWebXrStatus({ arSurfacePlaced: true });
-      }
-    };
-
-    const onXrControllerSqueeze = () => {
-      if (!renderer.xr.isPresenting) return;
-      propsRef.current.onSelectBody(null);
-      const isGalView = propsRef.current.displaySettings.galaxyView;
-      const galScale = propsRef.current.galaxyScaleMode ?? 'milky-way';
-      if (activeXrMode === 'ar') {
-        const activeRadius = getActiveSpatialOuterRadius(
-          propsRef.current.system.orreryOuterRadius,
-          isGalView,
-          galScale
-        );
-        const arPose = computeArTabletopRigPose(
-          activeRadius,
-          propsRef.current.displaySettings.arScalePreset,
-          activeXrRefSpaceType
-        );
-        lastArSpatialRadius = activeRadius;
-        xrRig.scale.setScalar(arPose.invScale);
-        xrRig.position.set(arPose.rigPos[0], arPose.rigPos[1], arPose.rigPos[2]);
-        xrRig.rotation.set(0, 0, 0);
-        emitWebXrStatus({ arSurfacePlaced: false });
-        xrManualOffset = false;
         return;
       }
-      if (isGalView) {
-        if (galScale === 'milky-way') {
-          xrRig.position.set(0, 148, 198);
-        } else if (galScale === 'cosmic-web') {
-          xrRig.position.set(92, 445, 610);
-        } else {
-          xrRig.position.set(62, 415, 575);
-        }
-      } else {
-        const defPos = propsRef.current.system.defaultCameraPos;
-        xrRig.position.set(defPos[0], defPos[1], defPos[2]);
+
+      // 5. Lowest-priority pick in VR: pick a real HYG background star if nothing foreground was hit
+      if (activeXrMode !== 'ar' && propsRef.current.onSelectHygStar) {
+        const pickedStar = pickHygStarFromWorldRay(xrRaycaster.ray.direction, 2.2);
+        propsRef.current.onSelectHygStar(pickedStar);
       }
-      xrRig.rotation.set(0, computeVrRigYawRadians(xrRig.position, { x: 0, z: 0 }), 0);
-      xrManualOffset = false;
     };
 
-    const onSelect0 = () => onXrControllerSelect(xrController0);
-    const onSelect1 = () => onXrControllerSelect(xrController1);
-    xrController0.addEventListener('selectstart', onSelect0);
-    xrController1.addEventListener('selectstart', onSelect1);
-    xrController0.addEventListener('squeezestart', onXrControllerSqueeze);
-    xrController1.addEventListener('squeezestart', onXrControllerSqueeze);
+    const computeInputSourceWorldRay = (
+      inputSource: XRInputSource,
+      frame: XRFrame | null | undefined,
+      outOrigin: THREE.Vector3,
+      outDir: THREE.Vector3,
+      outLocalPos: THREE.Vector3
+    ): boolean => {
+      const refSpace = renderer.xr.getReferenceSpace();
+      if (!frame || !refSpace || !inputSource.targetRaySpace) return false;
+      const pose = frame.getPose(inputSource.targetRaySpace, refSpace);
+      if (!pose) return false;
+
+      xrRig.updateMatrixWorld(true);
+      _xrPinchLocalPoseMat.fromArray(pose.transform.matrix);
+      outLocalPos.set(
+        pose.transform.position.x,
+        pose.transform.position.y,
+        pose.transform.position.z
+      );
+      _xrPinchWorldMat.multiplyMatrices(xrRig.matrixWorld, _xrPinchLocalPoseMat);
+      outOrigin.setFromMatrixPosition(_xrPinchWorldMat);
+      _xrMat4.identity().extractRotation(_xrPinchWorldMat);
+      outDir.set(0, 0, -1).applyMatrix4(_xrMat4).normalize();
+      return true;
+    };
+
+    const onXrSessionSelectStart = (event: XRInputSourceEvent) => {
+      if (!renderer.xr.isPresenting) return;
+      const src = event.inputSource;
+      if (!canXrInputSourceSelect(src)) return;
+
+      const startLocalPos = new THREE.Vector3();
+      const startRayOrigin = new THREE.Vector3();
+      const startRayDir = new THREE.Vector3(0, 0, -1);
+      const hasValidPose = computeInputSourceWorldRay(
+        src,
+        event.frame,
+        startRayOrigin,
+        startRayDir,
+        startLocalPos
+      );
+
+      activeXrPinches.set(src, {
+        inputSource: src,
+        startTimeMs: performance.now(),
+        startLocalPos,
+        lastLocalPos: startLocalPos.clone(),
+        maxMoveMeters: 0,
+        startRayOrigin,
+        startRayDir,
+        hasDragged: activeXrPinches.size > 0, // second simultaneous pinch starts scaling, never taps
+        hasValidPose,
+      });
+
+      if (activeXrPinches.size >= 2) {
+        for (const p of activeXrPinches.values()) {
+          p.hasDragged = true;
+        }
+        twoHandInitialDistMeters = null;
+        twoHandPrevDistMeters = null;
+        twoHandInitialArDiameterMeters = arCurrentDiameterMeters;
+      }
+    };
+
+    const onXrSessionSelectEnd = (event: XRInputSourceEvent) => {
+      const src = event.inputSource;
+      const pinch = activeXrPinches.get(src);
+      activeXrPinches.delete(src);
+
+      if (activeXrPinches.size < 2) {
+        twoHandInitialDistMeters = null;
+        twoHandPrevDistMeters = null;
+      }
+
+      if (!pinch || !renderer.xr.isPresenting) return;
+
+      const endLocalPos = pinch.lastLocalPos.clone();
+      const refSpace = renderer.xr.getReferenceSpace();
+      if (event.frame && refSpace && src.targetRaySpace) {
+        const endPose = event.frame.getPose(src.targetRaySpace, refSpace);
+        if (endPose) {
+          endLocalPos.set(
+            endPose.transform.position.x,
+            endPose.transform.position.y,
+            endPose.transform.position.z
+          );
+          if (!pinch.hasValidPose) {
+            computeInputSourceWorldRay(
+              src,
+              event.frame,
+              pinch.startRayOrigin,
+              pinch.startRayDir,
+              pinch.startLocalPos
+            );
+            pinch.hasValidPose = true;
+          }
+        }
+      }
+
+      const durationMs = performance.now() - pinch.startTimeMs;
+      const gesture = classifyXrPinchGesture(
+        pinch.startLocalPos,
+        endLocalPos,
+        durationMs,
+        pinch.maxMoveMeters
+      );
+
+      if (!pinch.hasDragged && gesture === 'tap' && pinch.hasValidPose) {
+        performXrTapSelection(pinch.startRayOrigin, pinch.startRayDir);
+      }
+    };
+
+    const onXrSessionSqueezeStart = () => {
+      onXrControllerSqueeze();
+    };
+
+    for (let i = 0; i < xrControllers.length; i++) {
+      xrControllers[i].addEventListener('squeezestart', onXrControllerSqueeze);
+    }
 
     const restoreOpaqueSpaceBackdrop = () => {
       scene.background = defaultSpaceBgColor;
       scene.fog = defaultSpaceFog;
       renderer.setClearColor(0x05070d, 1);
-      starfield.visible = true;
+      starfield.visible = !hygStarSky.isLoaded();
     };
 
     const applyTransparentArBackdrop = () => {
@@ -10361,8 +11025,36 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       scene.fog = null;
       renderer.setClearColor(0x000000, 0);
       starfield.visible = false;
+      hygStarSky.root.visible = false;
       realSkySphere.root.visible = false;
       vrEnvironmentDome.root.visible = false;
+    };
+
+    const detachActiveSessionListeners = (session: XRSession) => {
+      session.removeEventListener('end', handleXrSessionEnd);
+      session.removeEventListener('selectstart', onXrSessionSelectStart);
+      session.removeEventListener('selectend', onXrSessionSelectEnd);
+      session.removeEventListener('squeezestart', onXrSessionSqueezeStart);
+    };
+
+    const attachActiveSessionListeners = (session: XRSession) => {
+      session.addEventListener('end', handleXrSessionEnd);
+      session.addEventListener('selectstart', onXrSessionSelectStart);
+      session.addEventListener('selectend', onXrSessionSelectEnd);
+      session.addEventListener('squeezestart', onXrSessionSqueezeStart);
+    };
+
+    const applyPreferredXrFrameRate = (session: XRSession) => {
+      const extSession = session as XRSession & {
+        supportedFrameRates?: Float32Array | number[];
+        updateTargetFrameRate?: (rate: number) => Promise<void>;
+      };
+      const targetRate = selectXrTargetFrameRate(extSession.supportedFrameRates);
+      if (targetRate !== null && typeof extSession.updateTargetFrameRate === 'function') {
+        void extSession.updateTargetFrameRate(targetRate).catch(() => {
+          // Ignore runtimes that disallow dynamic frame rate changes
+        });
+      }
     };
 
     const handleXrSessionEnd = () => {
@@ -10376,17 +11068,32 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       }
       arHitTestRequested = false;
       currentXrFrame = null;
+      activeXrPinches.clear();
+      twoHandInitialDistMeters = null;
+      twoHandPrevDistMeters = null;
 
       if (activeXrSession) {
-        activeXrSession.removeEventListener('end', handleXrSessionEnd);
+        detachActiveSessionListeners(activeXrSession);
         activeXrSession = null;
       }
       activeXrMode = 'none';
       renderer.setAnimationLoop(null);
-      xrRay0.root.visible = false;
-      xrRay1.root.visible = false;
+      for (let i = 0; i < xrRays.length; i++) {
+        xrRays[i].root.visible = false;
+      }
+      xrSpatialMenu.setOpen(false);
+      xrSpatialMenu.root.visible = false;
+      xrSpatialMenu.resetFollowPose();
       arReticle.root.visible = false;
       xrManualOffset = false;
+
+      // Restore full desktop texture cap if Smooth mode capped textures during XR
+      if (xrSmoothTextureCapApplied) {
+        xrSmoothTextureCapApplied = false;
+        setXrMaxTextureWidthCap(null);
+        realSkySphere.setTextureWidthCap(null);
+        albedoManager.setMaxTextureWidthCap(null);
+      }
 
       if (!disposed) {
         restoreOpaqueSpaceBackdrop();
@@ -10406,6 +11113,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           arHitTestActive: false,
           arSurfacePlaced: false,
           errorMessage: null,
+          noticeMessage: null,
         });
 
         if (isSoftwareGl) {
@@ -10511,16 +11219,26 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
 
         activeXrSession = session;
         activeXrMode = 'vr';
-        session.addEventListener('end', handleXrSessionEnd);
+        attachActiveSessionListeners(session);
         try {
           renderer.xr.setFoveation?.(0.5);
         } catch {
           // Foveation optional across runtimes
         }
         activeXrRefSpaceType = await bindXrSessionWithFallback(session);
+        applyPreferredXrFrameRate(session);
 
-        xrRay0.root.visible = false;
-        xrRay1.root.visible = false;
+        const handGranted = wasHandTrackingGranted(
+          session as XRSession & { enabledFeatures?: Iterable<string> }
+        );
+        const handDeniedNotice =
+          handGranted === false ? formatXrHandTrackingDeniedNotice() : null;
+
+        for (let i = 0; i < xrRays.length; i++) {
+          xrRays[i].root.visible = false;
+        }
+        xrSpatialMenu.setOpen(false);
+        xrSpatialMenu.resetFollowPose();
         arReticle.root.visible = false;
         emitWebXrStatus({
           support: 'supported',
@@ -10530,6 +11248,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           arHitTestActive: false,
           arSurfacePlaced: false,
           errorMessage: null,
+          noticeMessage: handDeniedNotice,
         });
 
         renderer.setAnimationLoop((_time, xrFrame) => {
@@ -10544,10 +11263,8 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           activeMode: 'none',
           isPresenting: false,
           isTransitioning: false,
-          errorMessage:
-            err instanceof Error
-              ? `Could not start VR session: ${err.message}`
-              : 'Could not start immersive WebXR session.',
+          errorMessage: formatXrSessionErrorMessage('vr', err, webXrStatus.platform),
+          noticeMessage: null,
         });
       }
     };
@@ -10634,7 +11351,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         activeXrMode = 'ar';
         arHitTestSource = null;
         arHitTestRequested = false;
-        session.addEventListener('end', handleXrSessionEnd);
+        attachActiveSessionListeners(session);
         try {
           renderer.xr.setFoveation?.(0.5);
         } catch {
@@ -10643,6 +11360,13 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
 
         // Bind XR session with graceful local-floor -> local fallback (Apple visionOS compatibility)
         activeXrRefSpaceType = await bindXrSessionWithFallback(session);
+        applyPreferredXrFrameRate(session);
+
+        const handGranted = wasHandTrackingGranted(
+          session as XRSession & { enabledFeatures?: Iterable<string> }
+        );
+        const handDeniedNotice =
+          handGranted === false ? formatXrHandTrackingDeniedNotice() : null;
 
         // Transparent passthrough backdrop & tabletop inverse rig scaling (works for Solar System & Galaxy views)
         applyTransparentArBackdrop();
@@ -10651,6 +11375,9 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           propsRef.current.displaySettings.galaxyView,
           propsRef.current.galaxyScaleMode ?? 'milky-way'
         );
+        arCurrentDiameterMeters = getArScalePreset(
+          propsRef.current.displaySettings.arScalePreset
+        ).diameterMeters;
         const arPose = computeArTabletopRigPose(
           activeSpatialRadius,
           propsRef.current.displaySettings.arScalePreset,
@@ -10665,8 +11392,11 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         camera.quaternion.identity();
         xrManualOffset = false;
 
-        xrRay0.root.visible = false;
-        xrRay1.root.visible = false;
+        for (let i = 0; i < xrRays.length; i++) {
+          xrRays[i].root.visible = false;
+        }
+        xrSpatialMenu.setOpen(false);
+        xrSpatialMenu.resetFollowPose();
         arReticle.root.visible = false;
 
         emitWebXrStatus({
@@ -10678,6 +11408,7 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           arHitTestActive: false,
           arSurfacePlaced: false,
           errorMessage: null,
+          noticeMessage: handDeniedNotice,
         });
 
         renderer.setAnimationLoop((_time, xrFrame) => {
@@ -10696,10 +11427,8 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
           isTransitioning: false,
           arHitTestActive: false,
           arSurfacePlaced: false,
-          errorMessage:
-            err instanceof Error
-              ? `Could not start AR passthrough: ${err.message}`
-              : 'Could not start immersive WebXR AR session.',
+          errorMessage: formatXrSessionErrorMessage('ar', err, platform),
+          noticeMessage: null,
         });
       }
     };
@@ -10781,17 +11510,23 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
         arHitTestSource = null;
       }
       if (activeXrSession) {
-        activeXrSession.removeEventListener('end', handleXrSessionEnd);
+        detachActiveSessionListeners(activeXrSession);
         void activeXrSession.end().catch(() => {});
         activeXrSession = null;
       }
+      activeXrPinches.clear();
+      if (xrSmoothTextureCapApplied) {
+        xrSmoothTextureCapApplied = false;
+        setXrMaxTextureWidthCap(null);
+      }
       renderer.setAnimationLoop(null);
-      xrController0.removeEventListener('selectstart', onSelect0);
-      xrController1.removeEventListener('selectstart', onSelect1);
-      xrController0.removeEventListener('squeezestart', onXrControllerSqueeze);
-      xrController1.removeEventListener('squeezestart', onXrControllerSqueeze);
-      xrRay0.dispose();
-      xrRay1.dispose();
+      for (let i = 0; i < xrControllers.length; i++) {
+        xrControllers[i].removeEventListener('squeezestart', onXrControllerSqueeze);
+      }
+      for (let i = 0; i < xrRays.length; i++) {
+        xrRays[i].dispose();
+      }
+      xrSpatialMenu.dispose();
       arReticle.dispose();
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
@@ -10834,6 +11569,22 @@ export const OrreryViewport: React.FC<OrreryViewportProps> = ({
       gravityAssistOverlay?.dispose();
       dopplerShiftOverlay?.dispose();
       customSmallBodiesOverlay?.dispose();
+      if (hygIdleTimer !== null) {
+        const win = typeof window !== 'undefined' ? (window as Window & {
+          cancelIdleCallback?: (id: number) => void;
+        }) : null;
+        if (hygIdleUsedRic && win && typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(hygIdleTimer);
+        } else {
+          globalThis.clearTimeout(hygIdleTimer);
+        }
+        hygIdleTimer = null;
+      }
+      releaseHygFullCatalogMemory();
+      hygBrightCatalog = null;
+      hygBrightGrid = null;
+      hygNamesMap = null;
+      hygStarSky.dispose();
       vrEnvironmentDome.dispose();
       realSkySphere.dispose();
       zodiacOverlay?.dispose();

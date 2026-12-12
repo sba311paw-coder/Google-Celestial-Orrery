@@ -39,52 +39,55 @@ interface PlatformSetupSection {
 const PLATFORM_SETUP_GUIDES: PlatformSetupSection[] = [
   {
     id: 'apple-vision-os',
-    title: 'Apple visionOS',
-    subtitle: 'Apple Vision Pro · Safari WebXR & Native Spatial Quick Look',
-    badgeText: 'WebXR + USDZ',
+    title: 'Apple Vision Pro',
+    subtitle: 'Apple Vision Pro (visionOS 2+) · Safari WebXR VR & Spatial Quick Look',
+    badgeText: 'VR + Quick Look .USDZ',
     hardwareRequirements: [
-      'Apple Vision Pro running visionOS 2.0 or later.',
-      'Built-in Safari browser (spatial window mode or full WebXR immersive space).',
-      'Secure HTTPS connection (WebXR requires HTTPS; Quick Look works over HTTPS or local download).',
+      'Apple Vision Pro running visionOS 2.0 or later (WebXR VR is enabled by default in Safari — no flags required).',
+      'Built-in Safari browser over a secure HTTPS connection.',
+      'Hands and eye tracking (no game controllers needed).',
     ],
     browserSettings: [
       {
-        step: 'Open Safari Feature Flags in visionOS Settings',
+        step: 'Open Celestial Orrery in Safari and Tap VR Mode',
         detail:
-          'Enable the WebXR Device API so Safari can launch full stereoscopic VR and gaze-pinch immersive sessions.',
-        pathHint: 'Settings → Apps → Safari → Advanced → Feature Flags → WebXR Device API',
+          'On visionOS 2+, WebXR immersive VR works out of the box in Safari. Tap VR Mode in the bottom dock and allow the immersive space prompt.',
       },
       {
-        step: 'Enable WebXR Hand Input & AR Modules (if listed)',
+        step: 'Optional: Allow Hand Tracking When Prompted',
         detail:
-          'Turn on WebXR Hand Input Module and WebXR Augmented Reality Module if present on your visionOS build, then quit and reopen Safari.',
-        pathHint: 'Safari → Advanced → Feature Flags',
+          'Allowing hand tracking enables smooth hand-based dragging and two-hand zooming. If you decline, gaze-pinch tapping and the floating in-headset Menu button still work normally.',
       },
       {
-        step: 'Zero-Flag Alternative: Native Spatial AR Quick Look (.USDZ)',
+        step: 'Room Placement (AR): Use Quick Look (.USDZ)',
         detail:
-          'If WebXR flags are disabled, open AR Spatial in the bottom dock and select Open Apple visionOS Quick Look (.USDZ) to place the active star system, Milky Way, or 24-galaxy cosmic web directly in your room with two-handed pinch scaling.',
+          'Safari on Apple Vision Pro does not offer WebXR AR passthrough. To place a star system or galaxy map in your physical room, open the AR panel and tap Open Apple visionOS Quick Look (.USDZ).',
       },
     ],
     controlsAndUsage: [
       {
-        action: 'Eye Gaze + Pinch',
+        action: 'Quick Pinch Tap (Select)',
         description:
-          'Look directly at any planet, star, Milky Way landmark, black hole, or galaxy and pinch your fingers to focus and inspect telemetry. Handheld controller laser lines are automatically hidden for native eye tracking.',
+          'Look at any planet, star, galaxy, or button on the floating 3D Menu and make a quick pinch (< 3 cm, < 400 ms) to focus or activate it. Handheld laser lines stay hidden for native eye tracking.',
       },
       {
-        action: '2D Window Gestures',
+        action: 'One-Hand Pinch & Drag (Move View)',
         description:
-          'Pinch-and-drag in the Safari window to orbit, and use two-finger pinch to zoom smoothly across solar and galactic scales without triggering browser page zoom.',
+          'Pinch and move one hand to grab and pull the 3D view around you smoothly without needing a thumbstick.',
       },
       {
-        action: 'Spatial Quick Look Scaling',
+        action: 'Two-Hand Pinch (Zoom)',
         description:
-          'Exported .USDZ scenes support native content scaling so you can resize the Solar System or 24-Galaxy map from tabletop (0.85 m) to room scale.',
+          'Pinch with both hands and spread them apart or bring them together to zoom smoothly toward or away from the focused world.',
+      },
+      {
+        action: 'Floating In-Headset Menu Button',
+        description:
+          'Tap the round "Menu" button floating low in front of you to switch star systems, change speed, pause/play, toggle labels, reset the view, or exit VR.',
       },
     ],
     troubleshootingNote:
-      'If Safari reports that WebXR is unavailable after toggling Feature Flags, close Safari completely from the visionOS app switcher and reload this page over HTTPS.',
+      'For the steadiest 90 Hz framerate on Vision Pro, keep Headset Quality set to Smooth (the default). If AR Mode says passthrough is unavailable, use the Quick Look (.USDZ) button right below it.',
   },
   {
     id: 'meta-quest',
@@ -94,7 +97,7 @@ const PLATFORM_SETUP_GUIDES: PlatformSetupSection[] = [
     hardwareRequirements: [
       'Meta Quest 3 or Quest 3S (recommended for full-color passthrough AR), Meta Quest Pro, or Meta Quest 2.',
       'Updated Horizon OS with the built-in Meta Quest Browser (Chromium-based WebXR 1.0 engine).',
-      'Touch controllers or Horizon OS Hand Tracking enabled.',
+      'Touch controllers or Horizon OS Hand Tracking.',
     ],
     browserSettings: [
       {
@@ -111,81 +114,87 @@ const PLATFORM_SETUP_GUIDES: PlatformSetupSection[] = [
       {
         step: 'Optional: Enable Hand Tracking',
         detail:
-          'Turn on Hand and Body Tracking if you prefer controller-free pinch selection inside immersive VR or passthrough AR.',
+          'Turn on Hand and Body Tracking if you prefer controller-free pinch tapping, dragging, and two-hand scaling inside VR or passthrough AR.',
         pathHint: 'Quest Settings → Movement Tracking → Hand and Body Tracking',
       },
     ],
     controlsAndUsage: [
       {
-        action: 'Left Thumbstick',
+        action: 'Quick Pinch or Trigger Tap',
         description:
-          'Fly forward, backward, and strafe along your head gaze. Flight speed and outer bounds adapt automatically between Star Systems, the Milky Way, and All 24 Galaxies.',
+          'Tap a planet, star, galaxy, or the floating 3D Menu button. In AR passthrough, tap while aiming at the cyan surface reticle to anchor the system onto a table or floor.',
       },
       {
-        action: 'Right Thumbstick',
-        description: 'Smooth horizontal yaw rotation and vertical altitude lift.',
+        action: 'One-Hand Drag & Two-Hand Scale',
+        description:
+          'Pinch and move one hand to grab and pan the view (or slide the AR tabletop model). Pinch with both hands to scale the AR tabletop model or zoom in VR.',
       },
       {
-        action: 'Trigger / Pinch',
+        action: 'Floating In-Headset Menu Button',
         description:
-          'Point the cyan ray and pull trigger to focus planets, moons, stars, black holes, or galaxies. In AR passthrough, click while aiming at the cyan surface reticle to anchor the system onto a tabletop or floor.',
+          'Tap the round "Menu" button floating low in front of you to switch star systems, adjust speed, pause/play, toggle labels, reset view, or exit XR.',
       },
       {
-        action: 'Grip / Squeeze',
+        action: 'Controller Thumbsticks & Grip Reset',
         description:
-          'Recenter the holographic system in front of you in AR passthrough, or return to the full overview in VR.',
+          'Left thumbstick flies along your gaze, right thumbstick turns and lifts altitude, and grip/squeeze resets the view back to overview or tabletop center.',
       },
     ],
     troubleshootingNote:
-      'If passthrough appears black in AR mode, verify that Passthrough is enabled in Horizon OS Quick Settings and that your Guardian / Space Setup boundary is configured.',
+      'If passthrough appears black in AR mode, verify that Passthrough is enabled in Horizon OS Quick Settings. Keep Headset Quality on Smooth for steady 72–90 Hz comfort.',
   },
   {
     id: 'google-xr',
-    title: 'Google Android XR',
-    subtitle: 'Android XR Headsets & ARCore Devices · Chrome WebXR',
-    badgeText: 'Passthrough + Hit-Test',
+    title: 'Android XR',
+    subtitle: 'Samsung Galaxy XR & Android XR Headsets · Chrome WebXR',
+    badgeText: 'VR + Passthrough AR',
     hardwareRequirements: [
-      'Google Android XR headset/glasses or an ARCore-compatible Android phone or tablet.',
-      'Google Chrome 125 or newer with WebXR Device API enabled (default on modern Chrome).',
-      'Google Play Services for AR installed and up to date (for mobile ARCore devices).',
+      'Samsung Galaxy XR or any Android XR headset (also supports ARCore Android phones and tablets).',
+      'Google Chrome (pre-installed on Android XR; WebXR VR, AR, hit-test, and hand tracking work out of the box).',
+      'Secure HTTPS connection.',
     ],
     browserSettings: [
       {
-        step: 'Launch in Google Chrome over HTTPS',
+        step: 'Open the Website in Chrome on Your Android XR Headset',
         detail:
-          'Open Celestial Orrery in Chrome via HTTPS (or localhost during development). Chrome automatically negotiates local-floor, hit-test, hand-tracking, and DOM Overlay features.',
+          'Visit Celestial Orrery in Chrome over HTTPS and tap VR Mode or AR Mode in the bottom dock—no extra app install or browser flags needed.',
       },
       {
-        step: 'Grant Camera & Spatial Mapping Permissions',
+        step: 'Allow Camera, Hand Tracking & Spatial Permissions',
         detail:
-          'Accept the Camera and 3D Space permission prompt when entering AR Spatial so the surface placement reticle and passthrough anchors activate.',
+          'Accept the Camera / Space and Hand Tracking prompts so passthrough AR, surface anchoring, and hand gestures activate. If hand tracking is declined, pinch tapping and the floating Menu button still work.',
         pathHint: 'Chrome → Site Settings → Camera & Virtual / Augmented Reality',
       },
       {
-        step: 'Keep Physical Scale Matched to Your Space',
+        step: 'Choose Physical Scale or Smooth Headset Quality',
         detail:
-          'Choose Tabletop (0.85 m), Studio (1.50 m), or Room-Scale (3.50 m) inside the AR Spatial popover—scales update dynamically for both Solar Systems and Galactic maps.',
+          'Pick Tabletop (0.85 m), Studio (1.50 m), or Room-Scale (3.50 m) in the AR popover, or resize live with two hands once inside AR.',
       },
     ],
     controlsAndUsage: [
       {
-        action: 'Surface Hit-Test Anchoring',
+        action: 'Quick Pinch Tap (Select & Anchor)',
         description:
-          'Move your gaze or device toward a flat table or floor until the cyan reticle locks on, then tap or pinch to anchor the orbiting system 22 cm above the surface.',
+          'Pinch briefly (< 3 cm, < 400 ms) to inspect planets, stars, or galaxies, tap buttons on the floating 3D Menu, or anchor the AR model onto the cyan surface reticle.',
       },
       {
-        action: 'Live AR DOM Overlay HUD',
+        action: 'One-Hand Pinch & Drag (Move)',
         description:
-          'Use the floating top bar during AR passthrough to Play/Pause orbital kinematics, reset to Overview, or Exit AR without removing your headset.',
+          'Pinch and move one hand to grab and pan through space in VR, or slide the placed tabletop orrery across your room in AR.',
       },
       {
-        action: 'Hand Tracking & Controllers',
+        action: 'Two-Hand Pinch (Scale & Zoom)',
         description:
-          'Pinch or pull trigger to inspect planets, Milky Way landmarks, and extragalactic targets directly in 3D space.',
+          'Pinch with both hands and spread or narrow them to resize the tabletop model in AR (0.25 m to 8 m) or zoom closer/farther in VR.',
+      },
+      {
+        action: 'Floating In-Headset Menu Button',
+        description:
+          'Tap the round "Menu" button floating low in front of you to switch star systems, speed up or slow down time, pause/play, toggle labels, reset view, or exit.',
       },
     ],
     troubleshootingNote:
-      'On Android phones without ARCore support, WebXR AR will stay on Standby while full 3D touch-pinch exploration remains available in the browser.',
+      'On Android phones without ARCore support, WebXR AR stays on Standby while full 3D touch-pinch exploration remains available in Chrome.',
   },
   {
     id: 'pc-vr',
@@ -218,19 +227,19 @@ const PLATFORM_SETUP_GUIDES: PlatformSetupSection[] = [
     ],
     controlsAndUsage: [
       {
+        action: '6DoF Free Flight, Drag & Menu',
+        description:
+          'Use thumbsticks to fly freely, trigger-tap to focus bodies or tap the floating 3D Menu button, hold trigger and drag to grab-pan, and grip/squeeze to snap back to overview.',
+      },
+      {
         action: 'VR Office Environments',
         description:
           'Select Deep Space, Observatory Dome, Orbital Station, or Lunar Horizon in the VR Office menu (or press Shift+V) to frame the orrery inside a 360° spatial environment.',
       },
       {
-        action: '6DoF Free Flight & Selection',
+        action: 'Headset Quality Mode (Smooth vs Full)',
         description:
-          'Use thumbsticks to fly freely across planetary systems or all 24 galaxies, trigger to focus bodies, and grip/squeeze to snap back to overview.',
-      },
-      {
-        action: 'Stereo Performance',
-        description:
-          'Post-processing bloom is automatically bypassed and foveation is tuned during WebXR presentation to maintain smooth headset refresh rates.',
+          'Smooth mode (default) hides heavy analytical overlays and caps textures at 2048 px while presenting; switch to Full on high-end desktop GPUs if you want every overlay rendered in stereo.',
       },
     ],
     troubleshootingNote:

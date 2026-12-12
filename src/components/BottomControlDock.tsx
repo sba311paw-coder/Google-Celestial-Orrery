@@ -551,6 +551,8 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
     cameraSpringDamping,
     showTrajectoryParticles,
     skyBackgroundMode,
+    starsMode,
+    headsetQuality,
   } = displaySettings;
 
   const activeEasingPreset = getCameraEasingPreset(cameraEasingCurve);
@@ -2078,14 +2080,16 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
         </div>
       )}
 
-      {webXrStatus.errorMessage && (
+      {(webXrStatus.errorMessage || webXrStatus.noticeMessage) && (
         <div className="flex justify-center mb-1.5 px-2">
           <div
             role="status"
             className="pointer-events-auto flex items-center gap-2 max-w-xl px-3 py-1.5 rounded-lg border border-violet-500/45 bg-[#0a0f1c]/95 text-xs text-slate-200 shadow-lg"
           >
             <Glasses className="w-3.5 h-3.5 text-violet-300 shrink-0" aria-hidden="true" />
-            <span className="leading-snug">{webXrStatus.errorMessage}</span>
+            <span className="leading-snug">
+              {webXrStatus.errorMessage ?? webXrStatus.noticeMessage}
+            </span>
             {onOpenXrGuide && (
               <button
                 type="button"
@@ -2610,6 +2614,48 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                     <p className="text-[9.5px] text-slate-400 leading-snug">
                       {activeArScalePreset.description}
                     </p>
+                  </div>
+
+                  {/* Headset Quality Mode (Smooth default vs Full) */}
+                  <div className="px-3.5 py-2 border-b border-slate-800/80 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-slate-200">
+                        Headset Quality
+                      </div>
+                      <div className="text-[9.5px] text-slate-400">
+                        Smooth hides heavy overlays &amp; caps textures at 2048 px in VR/AR
+                      </div>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Headset quality mode"
+                      className="flex items-center gap-1 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ headsetQuality: 'smooth' })}
+                        aria-pressed={headsetQuality === 'smooth'}
+                        className={`px-2 py-1 rounded-md border text-[10px] font-medium transition-colors cursor-pointer ${
+                          headsetQuality === 'smooth'
+                            ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Smooth
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSettings({ headsetQuality: 'full' })}
+                        aria-pressed={headsetQuality === 'full'}
+                        className={`px-2 py-1 rounded-md border text-[10px] font-medium transition-colors cursor-pointer ${
+                          headsetQuality === 'full'
+                            ? 'bg-violet-500/20 border-violet-400/60 text-violet-200'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Full
+                      </button>
+                    </div>
                   </div>
 
                   {/* Surface Hit-Test Placement Toggle */}
@@ -3433,6 +3479,95 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                 }`}
               >
                 Simple stars
+              </button>
+            </div>
+
+            <div className="hidden sm:block w-px h-3.5 bg-slate-800 shrink-0" />
+
+            <div
+              role="group"
+              aria-label="Real stars catalogue density"
+              className="flex items-center gap-0.5 p-0.5 rounded-lg border border-slate-800 bg-[#070b14] shrink-0"
+            >
+              <span className="px-1.5 text-[10px] font-medium text-slate-500 whitespace-nowrap select-none">
+                Stars:
+              </span>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ starsMode: 'off' })}
+                aria-pressed={starsMode === 'off'}
+                title="Hide background stars"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400/60 ${
+                  starsMode === 'off'
+                    ? 'bg-slate-700/50 text-slate-100 border border-slate-500/60'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                Off
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ starsMode: 'bright' })}
+                aria-pressed={starsMode === 'bright'}
+                title="Real naked-eye stars from HYG v4.4 (magnitude ≤ 6.5, ~8,900 stars)"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
+                  starsMode === 'bright'
+                    ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/55'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                Bright
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ starsMode: 'all' })}
+                aria-pressed={starsMode === 'all'}
+                title="Full HYG v4.4 catalogue (~120,000 real stars; capped at Bright in headset Smooth mode)"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 ${
+                  starsMode === 'all'
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/55'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                All
+              </button>
+            </div>
+
+            <div className="hidden sm:block w-px h-3.5 bg-slate-800 shrink-0" />
+
+            <div
+              role="group"
+              aria-label="Headset quality setting"
+              className="flex items-center gap-0.5 p-0.5 rounded-lg border border-slate-800 bg-[#070b14] shrink-0"
+            >
+              <span className="px-1.5 text-[10px] font-medium text-slate-500 whitespace-nowrap select-none">
+                Headset:
+              </span>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ headsetQuality: 'smooth' })}
+                aria-pressed={headsetQuality === 'smooth'}
+                title="Smooth headset mode: hides heavy optional overlays and caps planet & sky textures to 2048 px while in VR/AR"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 ${
+                  headsetQuality === 'smooth'
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/55'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                Smooth
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ headsetQuality: 'full' })}
+                aria-pressed={headsetQuality === 'full'}
+                title="Full headset mode: keeps all overlays and full desktop texture resolution in VR/AR"
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60 ${
+                  headsetQuality === 'full'
+                    ? 'bg-violet-500/20 text-violet-200 border border-violet-400/55'
+                    : 'text-slate-400 border border-transparent hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                Full
               </button>
             </div>
           </div>
